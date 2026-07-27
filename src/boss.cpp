@@ -1,5 +1,6 @@
 #include "boss.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "assets.h"
@@ -11,7 +12,9 @@
 #define HOLD_X_FRACTION     0.72f
 
 // Approach and weave speeds, per millisecond, matching the game's dt convention.
-#define APPROACH_SPEED      0.14f
+// The approach is brisk on purpose: at 0.14 it took over four seconds just to reach
+// station, which is dead time in the middle of a fight.
+#define APPROACH_SPEED      0.26f
 #define WAVE_SPEED          0.0016f
 #define WAVE_AMPLITUDE      170.0f
 
@@ -21,6 +24,9 @@
 #define BAR_WIDTH           260.0f
 #define BAR_HEIGHT          14.0f
 #define BAR_GAP             22.0f
+
+// Keeps the bar clear of the HUD readout along the top edge.
+#define BAR_MIN_TOP         64.0f
 
 Boss::Boss(sf::Vector2f viewSize, levels_t level) : _viewSize(viewSize)
 {
@@ -138,12 +144,20 @@ void Boss::Draw(sf::RenderWindow* window)
 
 void Boss::DrawHealthBar(sf::RenderWindow* window)
 {
-    if (!_hasArrived)
+    const sf::FloatRect bounds = _sprite.getGlobalBounds();
+
+    // Shown from the moment any part of the hull is visible. Gating this on _hasArrived
+    // meant the boss spent its whole approach on screen, already taking damage, with no
+    // health readout at all.
+    if (bounds.left > _viewSize.x || bounds.left + bounds.width < 0)
         return;
 
-    const sf::FloatRect bounds = _sprite.getGlobalBounds();
-    const float left = bounds.left + (bounds.width - BAR_WIDTH) / 2.0f;
-    const float top = bounds.top - BAR_GAP;
+    // Centred over the hull, then clamped into view so it stays fully readable while the
+    // boss is still partly off the right-hand edge.
+    float left = bounds.left + (bounds.width - BAR_WIDTH) / 2.0f;
+    left = std::max(0.0f, std::min(left, _viewSize.x - BAR_WIDTH));
+
+    const float top = std::max(BAR_MIN_TOP, bounds.top - BAR_GAP);
 
     sf::RectangleShape backing(sf::Vector2f(BAR_WIDTH, BAR_HEIGHT));
     backing.setPosition(left, top);
