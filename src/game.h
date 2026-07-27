@@ -13,7 +13,9 @@
 #include "hud.h"
 #include "level_manager.h"
 #include "missile.h"
+#include "particles.h"
 #include "player.h"
+#include "sky.h"
 
 typedef struct
 {
@@ -73,7 +75,13 @@ private:
 
     void UpdateHighScore(void);
     void UpdateLevel(void);
-    void UpdateBackground(void);
+
+    // Score routed through the combo multiplier, with the earned amount floating up from
+    // where it happened.
+    void Award(int basePoints, sf::Vector2f at);
+    void RegisterKill(sf::Vector2f at);
+    void UpdateCombo(void);
+    void BreakCombo(void);
 
     void TriggerScreenShake(float magnitude, int ticks);
 
@@ -86,14 +94,14 @@ private:
     int _highScore = 0;
     interface_t* _gameState = nullptr;
 
-    sf::Sprite _skySprite;
-    int _backgroundId = 0;
-
     sf::Vector2f _viewSize;
     sf::VideoMode _vm;
 
-    // Needs the view size, so it is built in Init rather than at construction.
+    // Both need the view size, so they are built in Init rather than at construction.
     std::unique_ptr<Hud> _hud;
+    std::unique_ptr<Sky> _sky;
+
+    ParticleField _particles;
 
     std::vector <std::unique_ptr<Bullet>> _bulletList;
     std::vector <std::unique_ptr<Enemy>> _enemyList;
@@ -123,6 +131,11 @@ private:
 
     int _shakeTicks = 0;
     float _shakeMagnitude = 0;
+
+    // Kill streak. Consecutive kills raise the multiplier; letting an enemy past, or simply
+    // going quiet for a while, drops it back to 1.
+    int _comboKills = 0;
+    int _comboTicks = 0;
 };
 
 #endif // GAME_H

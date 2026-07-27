@@ -35,6 +35,12 @@
 #define MISSILE_DIRECT_DAMAGE   8
 #define MISSILE_SPLASH_DAMAGE   3
 
+// Kill streak. Every COMBO_KILLS_PER_STEP consecutive kills adds 1x, up to COMBO_MAX. The
+// window is generous enough to survive a gap between spawns, but not idling.
+#define COMBO_WINDOW_TICKS   170
+#define COMBO_KILLS_PER_STEP 3
+#define COMBO_MAX            4
+
 #define HIGHSCORE_FILE "highscore.txt"
 
 Game::Game()
@@ -54,37 +60,8 @@ void Game::Init(sf::RenderWindow* window)
     window->setFramerateLimit(FPS);
 
     _hud = std::make_unique<Hud>(_viewSize);
-
-    UpdateBackground();
-}
-
-void Game::UpdateBackground(void)
-{
-    const int wanted = static_cast<int>(GetValue(BACKGROUND_ID, _currentLevel));
-
-    if (wanted == _backgroundId)
-        return;
-
-    _backgroundId = wanted;
-
-    // Background_2.png ships with the repository but was never loaded. It now takes over
-    // from level 6, so reaching the second half of the game visibly changes the scenery.
-    const sf::Texture* texture =
-        assets::Texture("Graphics/Background_" + std::to_string(_backgroundId) + ".png");
-
-    _skySprite.setTexture(*texture, true);
-
-    // Scale to cover, uniformly. The two backgrounds have very different aspect ratios, so
-    // a hardcoded scale would letterbox one of them.
-    const sf::Vector2u size = texture->getSize();
-
-    if (size.x == 0 || size.y == 0)
-        return;
-
-    const float scale = std::max(_viewSize.x / size.x, _viewSize.y / size.y);
-
-    _skySprite.setScale(scale, scale);
-    _skySprite.setPosition(0, 0);
+    _sky = std::make_unique<Sky>(_viewSize);
+    _sky->SetLevel(_currentLevel);
 }
 
 void Game::Run(void)
@@ -160,6 +137,27 @@ void Game::Run(void)
                 _deathSequenceStarted = true;
                 Player.PlayGameOverSound();
                 Player.StartDeathSequence();
+
+                // The aircraft used to simply swap to the wreck sprite. It now goes down
+                // properly: a cluster of blasts across the hull, a shower of debris and a
+                // heavy shake.
+                const sf::FloatRect hull = Player.GetSprite().getGlobalBounds();
+                const sf::Vector2f centre(hull.left + hull.width / 2.0f,
+                                          hull.top + hull.height / 2.0f);
+
+                for (int i = 0; i < 4; i++)
+                {
+                    sf::FloatRect fragment;
+                    fragment.left = hull.left + rng::Float(0, hull.width);
+                    fragment.top = hull.top + rng::Float(0, hull.height);
+                    fragment.width = 0;
+                    fragment.height = 0;
+                    AddExplosion(fragment, 1.7f);
+                }
+
+                _particles.Emit(centre, PARTICLE_DEBRIS, 45);
+                TriggerScreenShake(SHAKE_BOSS_MAGNITUDE, SHAKE_BOSS_TICKS);
+                BreakCombo();
             }
 
             if (Player.IsDeathSequenceComplete())
@@ -199,7 +197,18 @@ void Game::Run(void)
 
 void Game::Update(Player& Player, const input_t& input, sf::Time step)
 {
+    _sky->Update(step);
+
     Player.Update(input, step);
+
+    // Engine wash, so the aircraft looks driven rather than dragged along.
+    if (Player.GetLivesCount() > 0)
+    {
+        const sf::FloatRect hull = Player.GetSprite().getGlobalBounds();
+        _particles.Emit(sf::Vector2f(hull.left + hull.width * 0.18f,
+                                     hull.top + hull.height * 0.62f),
+                        PARTICLE_EXHAUST, 2);
+    }
 
     HandleBullets(Player, step);
     HandleMissiles(Player, step);
@@ -209,6 +218,9 @@ void Game::Update(Player& Player, const input_t& input, sf::Time step)
 
     SweepDeadEntities();
 
+    _particles.Update(step);
+
+    UpdateCombo();
     UpdateLevel();
     UpdateHighScore();
 
@@ -216,6 +228,7 @@ void Game::Update(Player& Player, const input_t& input, sf::Time step)
         _shakeTicks--;
 
     _hud->Update();
+    _hud->SetCombo(1 + std::min(_comboKills / COMBO_KILLS_PER_STEP, COMBO_MAX - 1));
     _hud->SetStats(Player.GetLivesCount(), _score, _highScore,
                    static_cast<int>(_currentLevel) + 1, Player.GetMissileAmmo());
 }
@@ -236,7 +249,7 @@ void Game::Render(Player& Player, sf::RenderWindow* window)
 
     window->setView(worldView);
 
-    window->draw(_skySprite);
+    _sky->Draw(window);
 
     for (auto &coinIterator : _coinList)
         coinIterator->Draw(window);
@@ -255,9 +268,11 @@ void Game::Render(Player& Player, sf::RenderWindow* window)
     if (_boss)
         _boss->Draw(window);
 
-    // Drawn last so blasts sit on top of whatever produced them.
+    // Drawn last so blasts and sparks sit on top of whatever produced them.
     for (auto &explosionIterator : _explosionList)
         explosionIterator->Draw(window);
+
+    _particles.Draw(window);
 
     window->setView(window->getDefaultView());
     _hud->Draw(window);
@@ -273,6 +288,7 @@ void Game::ClearEntities(void)
     _enemyList.clear();
     _coinList.clear();
     _boss.reset();
+    _particles.Clear();
 }
 
 void Game::ResetGame(Player& Player)
@@ -298,7 +314,11 @@ void Game::ResetGame(Player& Player)
     _shakeTicks = 0;
     _deathSequenceStarted = false;
 
-    UpdateBackground();
+    _comboKills = 0;
+    _comboTicks = 0;
+
+    _hud->Clear();
+    _sky->SetLevel(_currentLevel);
 }
 
 void Game::UpdateHighScore(void)
@@ -329,10 +349,46 @@ void Game::UpdateLevel(void)
     {
         _bannerLevel = _currentLevel;
         _hud->ShowLevelBanner(static_cast<int>(_currentLevel) + 1);
-        UpdateBackground();
+        _sky->SetLevel(_currentLevel);
     }
 
     SpawnBoss();
+}
+
+void Game::Award(int basePoints, sf::Vector2f at)
+{
+    const int multiplier = 1 + std::min(_comboKills / COMBO_KILLS_PER_STEP, COMBO_MAX - 1);
+    const int points = basePoints * multiplier;
+
+    _score += points;
+
+    // Only worth a popup for meaningful amounts; a stream of "+1"s from individual bullet
+    // hits would bury the screen in text.
+    if (basePoints >= SCORE_PER_KILL)
+    {
+        _hud->AddPopup(at, "+" + std::to_string(points),
+                       multiplier > 1 ? sf::Color(255, 190, 80) : sf::Color(255, 255, 255));
+    }
+}
+
+void Game::RegisterKill(sf::Vector2f at)
+{
+    _comboKills++;
+    _comboTicks = COMBO_WINDOW_TICKS;
+
+    Award(SCORE_PER_KILL, at);
+}
+
+void Game::UpdateCombo(void)
+{
+    if (_comboTicks > 0 && --_comboTicks == 0)
+        _comboKills = 0;
+}
+
+void Game::BreakCombo(void)
+{
+    _comboKills = 0;
+    _comboTicks = 0;
 }
 
 void Game::SpawnBoss(void)
@@ -524,16 +580,14 @@ void Game::HandleMissileCollisions(Player& Player)
         // Direct hit, applied unconditionally to whatever was struck. Enough to destroy any
         // regular enemy outright at any level, which is what makes a scarce, ammo-limited
         // weapon worth firing instead of just holding the cannon down.
+        _particles.Emit(centre, PARTICLE_SPARK, 22);
+
         if (struckEnemy)
-        {
             struckEnemy->ReduceLife(MISSILE_DIRECT_DAMAGE);
-            _score += SCORE_PER_HIT;
-        }
         else
-        {
             _boss->ReduceLife(MISSILE_DIRECT_DAMAGE);
-            _score += SCORE_PER_HIT;
-        }
+
+        Award(SCORE_PER_HIT, centre);
 
         // Splash onto everything else caught in the blast, so firing into a cluster pays.
         auto withinBlast = [&](const sf::FloatRect& bounds)
@@ -552,13 +606,13 @@ void Game::HandleMissileCollisions(Player& Player)
                 continue;
 
             enemyIterator->ReduceLife(MISSILE_SPLASH_DAMAGE);
-            _score += SCORE_PER_HIT;
+            Award(SCORE_PER_HIT, centre);
         }
 
         if (_boss && !struckBoss && withinBlast(_boss->GetSprite().getGlobalBounds()))
         {
             _boss->ReduceLife(MISSILE_SPLASH_DAMAGE);
-            _score += SCORE_PER_HIT;
+            Award(SCORE_PER_HIT, centre);
         }
 
         // The blast also clears incoming fire, which gives a missile a defensive use.
@@ -629,17 +683,22 @@ void Game::HandlePlayerCoinCollision(Player& Player)
 
         Player.PlayCoinSound();
 
+        const sf::FloatRect coinBounds = coinIterator->GetSprite().getGlobalBounds();
+        const sf::Vector2f coinCentre(coinBounds.left + coinBounds.width / 2.0f,
+                                      coinBounds.top + coinBounds.height / 2.0f);
+        _particles.Emit(coinCentre, PARTICLE_SPARKLE, 16);
+
         // Coins now also stock the missile launcher, which is what makes missiles a
         // resource worth going out of your way for.
         if (coinIterator->GetCoinType() == SILVER_COIN)
         {
-            _score += 2;
+            Award(2, coinCentre);
             Player.IncreaseSpeed();
             Player.AddMissiles(1);
         }
         else
         {
-            _score += 3;
+            Award(3, coinCentre);
             Player.IncreaseLife();
             Player.AddMissiles(2);
         }
@@ -685,6 +744,7 @@ void Game::HandleEnemy(sf::Time step, Player& Player)
             continue;
 
         enemyIterator->Invalidate();
+        BreakCombo();
 
         if (!Player.IsInvulnerable())
             Player.ReduceLife();
@@ -751,7 +811,8 @@ void Game::HandleBoss(sf::Time step, Player& Player)
         if (!CheckCollision(bulletIterator->GetSprite(), _boss->GetSprite()))
             continue;
 
-        _score += SCORE_PER_HIT;
+        Award(SCORE_PER_HIT, bulletIterator->GetPosition());
+        _particles.Emit(bulletIterator->GetPosition(), PARTICLE_SPARK, 5);
         _boss->ReduceLife();
         bulletIterator->Invalidate();
     }
@@ -779,7 +840,11 @@ void Game::HandleBoss(sf::Time step, Player& Player)
         AddExplosion(fragment, 2.2f);
     }
 
-    _score += _boss->GetScoreBonus();
+    const sf::Vector2f bossCentre(bounds.left + bounds.width / 2.0f,
+                                  bounds.top + bounds.height / 2.0f);
+    _particles.Emit(bossCentre, PARTICLE_DEBRIS, 60);
+
+    Award(_boss->GetScoreBonus(), bossCentre);
     TriggerScreenShake(SHAKE_BOSS_MAGNITUDE, SHAKE_BOSS_TICKS);
 
     _boss.reset();
@@ -800,7 +865,8 @@ void Game::HandleEnemyBulletCollision(void)
             if (!CheckCollision(bulletIterator->GetSprite(), enemyIterator->GetSprite()))
                 continue;
 
-            _score += SCORE_PER_HIT;
+            Award(SCORE_PER_HIT, bulletIterator->GetPosition());
+            _particles.Emit(bulletIterator->GetPosition(), PARTICLE_SPARK, 5);
             enemyIterator->ReduceLife();
             bulletIterator->Invalidate();
 
@@ -817,8 +883,13 @@ void Game::CheckEnemyLives(void)
         if (enemyIterator->IsDead() || enemyIterator->GetLivesCount() > 0)
             continue;
 
-        AddExplosion(enemyIterator->GetSprite().getGlobalBounds());
-        _score += SCORE_PER_KILL;
+        const sf::FloatRect wreck = enemyIterator->GetSprite().getGlobalBounds();
+        const sf::Vector2f centre(wreck.left + wreck.width / 2.0f,
+                                  wreck.top + wreck.height / 2.0f);
+
+        AddExplosion(wreck);
+        _particles.Emit(centre, PARTICLE_DEBRIS, 14);
+        RegisterKill(centre);
         enemyIterator->Invalidate();
     }
 }

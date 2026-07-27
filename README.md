@@ -36,12 +36,31 @@ The aim of the game is to score as high as possible. Enjoy playing AirForce!
   missile.
 - **Grace period.** Taking a hit grants about a second of invulnerability, shown by the aircraft
   blinking. Without it, a single overlap could drain several lives in a handful of frames.
+- **Combo.** Consecutive kills build a multiplier, up to **x4**, shown centre screen and applied to
+  everything you score. Letting an enemy slip past you, dying, or simply going quiet for a few seconds
+  drops it back to x1 — so it rewards staying on the offensive rather than turtling.
 - **Levels.** Ten levels, driven by score. Enemies get faster, tougher, more numerous and more
   aggressive; from level 7 some of their shots are homing missiles. The scenery changes at level 6.
+- **Enemy behaviour.** From level 3, enemies stop all flying the same way. **Hunters** track your
+  altitude, **weavers** sweep on their own rhythm and ignore you, and **rushers** come in straight and
+  noticeably faster. The mix tilts towards the aggressive types as the levels climb.
 - **Bosses.** Levels 4, 7 and 10 are guarded by a boss with a health bar that flies in, holds station
   and weaves while firing. Regular enemy spawning pauses for the fight. The level 4 boss uses guns
   only; later bosses also launch missiles.
 - **High score** persists between runs, in `highscore.txt` next to the `Assets` directory.
+
+## Presentation
+
+The backdrop is no longer a still image. Two banks of generated clouds drift across it at different
+speeds — the near bank several times faster than the far one — and the drift accelerates with the
+level, so the later stages feel faster as well as harder. There is no layered background art in the
+repository, so the silhouettes are generated at startup and baked to textures, which keeps them
+looking like one soft mass rather than a stack of translucent circles.
+
+Everything that happens now leaves a mark: engine wash trails the aircraft, hits throw sparks, kills
+throw tumbling debris, coins pop with a sparkle, the score you earn floats up from where you earned it,
+enemies flash when damaged but survive, and going down takes the aircraft apart properly instead of
+quietly swapping in a wreck sprite.
 
 ## Dependencies for Running Locally
 * cmake >= 3.16

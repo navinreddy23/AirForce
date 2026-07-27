@@ -1,5 +1,7 @@
 #include "enemy.h"
 
+#include <cmath>
+
 #include "assets.h"
 #include "rng.h"
 
@@ -11,6 +13,15 @@
 // Vertical dead zone, so an enemy level with the player stops twitching up and down.
 #define VERT_DEAD_ZONE  10.0f
 
+// Weaver sweep.
+#define WEAVE_SPEED     0.0022f
+#define WEAVE_AMPLITUDE 120.0f
+
+// Rushers trade tracking for speed.
+#define RUSHER_BOOST    1.7f
+
+#define HIT_FLASH_TICKS 5
+
 Enemy::Enemy(sf::Vector2f viewSize, levels_t level) : _viewSize(viewSize)
 {
     _lives = static_cast<int>(GetValue(ENEMY_HP, level));
@@ -18,8 +29,31 @@ Enemy::Enemy(sf::Vector2f viewSize, levels_t level) : _viewSize(viewSize)
     if (_lives < 1)
         _lives = 1;
 
+    // Weavers and rushers only start appearing once the player has the basics down, and the
+    // mix tilts towards them as the levels climb.
+    if (level <= LEVEL_2)
+    {
+        _approach = APPROACH_HUNTER;
+    }
+    else
+    {
+        const int roll = rng::Int(0, 99);
+        const int weaverChance = (level >= LEVEL_6) ? 38 : 28;
+        const int rusherChance = (level >= LEVEL_7) ? 26 : 14;
+
+        if (roll < weaverChance)
+            _approach = APPROACH_WEAVER;
+        else if (roll < weaverChance + rusherChance)
+            _approach = APPROACH_RUSHER;
+        else
+            _approach = APPROACH_HUNTER;
+    }
+
     LoadSprites();
     LoadSounds();
+
+    _waveCentreY = _sprite.getPosition().y;
+    _wavePhase = rng::Float(0.0f, 6.28f);
 }
 
 Enemy::~Enemy()
@@ -55,6 +89,9 @@ void Enemy::Draw(sf::RenderWindow* window)
 
 void Enemy::Update(sf::Time frameRate, sf::Vector2f playerPosition, levels_t level)
 {
+    if (_hitFlashTicks > 0 && --_hitFlashTicks == 0)
+        _sprite.setColor(sf::Color::White);
+
     ClockTrigger(level);
     UpdateMovement(frameRate, playerPosition, level);
 }
@@ -64,19 +101,49 @@ void Enemy::UpdateMovement(sf::Time frameRate, sf::Vector2f playerPosition, leve
     const float dt = frameRate.asMilliseconds();
     sf::Vector2f moveDistance(0, 0);
 
-    const float diffY = _sprite.getPosition().y - playerPosition.y;
-    const float diffX = _sprite.getPosition().x - playerPosition.x;
+    moveDistance.x = -GetValue(ENEMY_SPEED_X, level) * dt;
 
-    // Only start tracking the player vertically once reasonably close in.
-    if (diffX < _viewSize.x * VERT_MOV_START)
+    switch (_approach)
     {
-        if (diffY > VERT_DEAD_ZONE)
-            moveDistance.y = -GetValue(ENEMY_SPEED_Y, level) * dt;
-        else if (diffY < -VERT_DEAD_ZONE)
-            moveDistance.y = GetValue(ENEMY_SPEED_Y, level) * dt;
+    case APPROACH_HUNTER:
+    {
+        const float diffY = _sprite.getPosition().y - playerPosition.y;
+        const float diffX = _sprite.getPosition().x - playerPosition.x;
+
+        // Only start tracking the player vertically once reasonably close in.
+        if (diffX < _viewSize.x * VERT_MOV_START)
+        {
+            if (diffY > VERT_DEAD_ZONE)
+                moveDistance.y = -GetValue(ENEMY_SPEED_Y, level) * dt;
+            else if (diffY < -VERT_DEAD_ZONE)
+                moveDistance.y = GetValue(ENEMY_SPEED_Y, level) * dt;
+        }
+        break;
     }
 
-    moveDistance.x = -GetValue(ENEMY_SPEED_X, level) * dt;
+    case APPROACH_WEAVER:
+    {
+        // Sweeps to its own rhythm. Absolute position rather than a velocity, so the sweep
+        // cannot drift off the top or bottom of the screen.
+        _wavePhase += WEAVE_SPEED * dt;
+
+        const float margin = _sprite.getGlobalBounds().height;
+        float centre = _waveCentreY;
+
+        if (centre < margin)
+            centre = margin;
+        else if (centre > _viewSize.y - margin)
+            centre = _viewSize.y - margin;
+
+        const float targetY = centre + std::sin(_wavePhase) * WEAVE_AMPLITUDE;
+        _sprite.setPosition(_sprite.getPosition().x, targetY);
+        break;
+    }
+
+    case APPROACH_RUSHER:
+        moveDistance.x *= RUSHER_BOOST;
+        break;
+    }
 
     _sprite.move(moveDistance.x, moveDistance.y);
 }
@@ -143,6 +210,18 @@ sf::Vector2f Enemy::GetPosition(void) const
 void Enemy::ReduceLife(int amount)
 {
     _lives -= amount;
+
+    // Only worth flashing if it survived to show it.
+    if (_lives > 0)
+    {
+        _hitFlashTicks = HIT_FLASH_TICKS;
+        _sprite.setColor(sf::Color(255, 170, 170));
+    }
+}
+
+approach_t Enemy::GetApproach(void) const
+{
+    return _approach;
 }
 
 int Enemy::GetLivesCount(void) const
