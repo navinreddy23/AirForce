@@ -61,7 +61,7 @@ private:
     sf::Texture _menuTexture;
     sf::Sprite  _menuSprite;
 
-    sf::Font _gameFont;
+    // The font itself lives in the shared asset cache, which outlives the menu.
     sf::Text _gameNameText;
 
     std::vector <sf::Text> _menuText;

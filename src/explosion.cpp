@@ -1,20 +1,30 @@
 #include "explosion.h"
 
+#include "assets.h"
+
 #define SPRITE_COUNT 9
 #define SPRITE_SIZE  0.4
 
 #define ANIMATE_SPEED 5
 
-Explosion::Explosion(sf::Vector2f position) : _position(position)
+Explosion::Explosion(sf::Vector2f position, float scale)
 {
-    LoadSprites();
-    LoadSounds();
-}
+    assets::LoadFrames(_frames, "Graphics/Explosion", "Explosion", SPRITE_COUNT);
 
-void Explosion::LoadSounds(void)
-{
-    _bufferFire.loadFromFile("../Assets/Sounds/Explosion.wav");
-    _soundFire.setBuffer(_bufferFire);
+    _sprite.setTexture(*_frames[0]);
+    _sprite.scale(SPRITE_SIZE * scale, SPRITE_SIZE * scale);
+
+    // Centre the blast on the point it was requested at. Bigger explosions used to hang
+    // down and to the right of whatever died, because the sprite origin stayed top-left.
+    sf::Vector2u frameSize = _frames[0]->getSize();
+    _sprite.setOrigin(frameSize.x / 2.0f, frameSize.y / 2.0f);
+    _sprite.setPosition(position);
+
+    _soundFire.setBuffer(*assets::SoundBuffer("Sounds/Explosion.wav"));
+
+    // Played here rather than from the first Animate() call, so the blast is still audible
+    // if the explosion is created on a frame that does not get drawn.
+    _soundFire.play();
 }
 
 Explosion::~Explosion()
@@ -22,54 +32,33 @@ Explosion::~Explosion()
 
 }
 
-void Explosion::LoadSprites(void)
-{
-    _explosionTexture.resize(SPRITE_COUNT);
-    _explosionSprite.resize(SPRITE_COUNT);
-
-     for (int i = 0; i < SPRITE_COUNT; i++)
-     {
-         std::string assetString = "../Assets/Graphics/Explosion/Explosion_" + std::to_string(i+1) + ".png";
-         _explosionTexture[i].loadFromFile(assetString);
-         _explosionSprite[i].setTexture(_explosionTexture[i]);
-         _explosionTexture[i].setSmooth(true);
-         _explosionSprite[i].setPosition(_position);
-         _explosionSprite[i].scale(SPRITE_SIZE, SPRITE_SIZE);
-     }
-}
-
 void Explosion::Draw(sf::RenderWindow* window)
 {
-    if (_explode)
-        window->draw(Animate());
+    if (!_explode)
+        return;
+
+    Animate();
+    window->draw(_sprite);
 }
 
-sf::Sprite& Explosion::Animate(void)
+void Explosion::Animate(void)
 {
-    static int explosionIndex = 0, animateCount;
-
-    if (_playSound)
+    if (++_animateTick > ANIMATE_SPEED)
     {
-        _soundFire.play();
-        _playSound = false;
-    }
+        _animateTick = 0;
 
-    if (++animateCount > ANIMATE_SPEED)
-    {
-        animateCount = 0;
-        explosionIndex++;
-    }
+        if (++_frameIndex > (SPRITE_COUNT - 1))
+        {
+            _frameIndex = 0;
+            _explode = false;
+            return;
+        }
 
-    if (explosionIndex > (SPRITE_COUNT - 1))
-    {
-        explosionIndex = 0;
-        _explode = false;
+        _sprite.setTexture(*_frames[_frameIndex]);
     }
-
-    return _explosionSprite[explosionIndex];
 }
 
-bool Explosion::IsExplodeComplete()
+bool Explosion::IsExplodeComplete(void) const
 {
     return !_explode;
 }

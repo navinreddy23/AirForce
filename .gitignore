@@ -1,2 +1,5 @@
 *.user
 build/
+
+# Written next to the Assets directory when the game exits.
+highscore.txt

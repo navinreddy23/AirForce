@@ -1,14 +1,23 @@
 #include "enemy.h"
-#include <random>
 
-#define SCALE_ENEMY 0.18
-#define MOVE_DISTANCE_Y 0.1f
-#define MOVE_DISTANCE_X 0.2f
+#include "assets.h"
+#include "rng.h"
 
-#define VERT_MOV_START 0.65
+#define SCALE_ENEMY     0.18f
+#define ENEMY_VARIANTS  4
 
-Enemy::Enemy(sf::Vector2f viewSize) : _viewSize(viewSize)
+#define VERT_MOV_START  0.65f
+
+// Vertical dead zone, so an enemy level with the player stops twitching up and down.
+#define VERT_DEAD_ZONE  10.0f
+
+Enemy::Enemy(sf::Vector2f viewSize, levels_t level) : _viewSize(viewSize)
 {
+    _lives = static_cast<int>(GetValue(ENEMY_HP, level));
+
+    if (_lives < 1)
+        _lives = 1;
+
     LoadSprites();
     LoadSounds();
 }
@@ -20,32 +29,28 @@ Enemy::~Enemy()
 
 void Enemy::LoadSprites(void)
 {
-    std::random_device rd;
-    std::mt19937 gen(rd());
-    std::uniform_int_distribution<> distribution1(1, 4);
-    std::uniform_int_distribution<> distribution2(100, _viewSize.y - 100);
+    const int variant = rng::Int(1, ENEMY_VARIANTS);
+    const float startY = rng::Float(100.0f, _viewSize.y - 100.0f);
 
-    int i = distribution1(gen);
-    float randomPosition = distribution2(gen);
+    const sf::Texture* texture =
+        assets::Texture("Graphics/Enemy/plane_" + std::to_string(variant) + ".png");
 
-    std::string assetString = "../Assets/Graphics/Enemy/plane_" + std::to_string(i) + ".png";
-    _enemyTexture.loadFromFile(assetString);
-    _enemySprite.setTexture(_enemyTexture);
-    _enemyTexture.setSmooth(true);
-    _enemySprite.scale(-SCALE_ENEMY, SCALE_ENEMY);
-    _enemySprite.setPosition(sf::Vector2f(_viewSize.x, randomPosition));
-    _enemySprite.setOrigin(0, _enemyTexture.getSize().y / 2);
+    _sprite.setTexture(*texture);
+
+    // Negative x scale mirrors the artwork to face left.
+    _sprite.scale(-SCALE_ENEMY, SCALE_ENEMY);
+    _sprite.setOrigin(0, texture->getSize().y / 2.0f);
+    _sprite.setPosition(sf::Vector2f(_viewSize.x, startY));
 }
 
-void Enemy::LoadSounds()
+void Enemy::LoadSounds(void)
 {
-    _bufferFire.loadFromFile("../Assets/Sounds/Cannon.wav");
-    _soundFire.setBuffer(_bufferFire);
+    _soundFire.setBuffer(*assets::SoundBuffer("Sounds/Cannon.wav"));
 }
 
 void Enemy::Draw(sf::RenderWindow* window)
 {
-    window->draw(_enemySprite);
+    window->draw(_sprite);
 }
 
 void Enemy::Update(sf::Time frameRate, sf::Vector2f playerPosition, levels_t level)
@@ -56,80 +61,83 @@ void Enemy::Update(sf::Time frameRate, sf::Vector2f playerPosition, levels_t lev
 
 void Enemy::UpdateMovement(sf::Time frameRate, sf::Vector2f playerPosition, levels_t level)
 {
-    float dt = frameRate.asMilliseconds();
-    sf::Vector2f moveDistance(0,0);
+    const float dt = frameRate.asMilliseconds();
+    sf::Vector2f moveDistance(0, 0);
 
-    float diffY = _enemySprite.getPosition().y - playerPosition.y;
-    float diffX = _enemySprite.getPosition().x - playerPosition.x;
+    const float diffY = _sprite.getPosition().y - playerPosition.y;
+    const float diffX = _sprite.getPosition().x - playerPosition.x;
 
-    if (diffY > 10 && (diffX < _viewSize.x * VERT_MOV_START))
+    // Only start tracking the player vertically once reasonably close in.
+    if (diffX < _viewSize.x * VERT_MOV_START)
     {
-        moveDistance.y = -GetValue(ENEMY_SPEED_Y, level) * dt;
-    }
-    else if (diffY < -10 && (diffX < _viewSize.x * VERT_MOV_START))
-    {
-        moveDistance.y = GetValue(ENEMY_SPEED_Y, level) * dt;
+        if (diffY > VERT_DEAD_ZONE)
+            moveDistance.y = -GetValue(ENEMY_SPEED_Y, level) * dt;
+        else if (diffY < -VERT_DEAD_ZONE)
+            moveDistance.y = GetValue(ENEMY_SPEED_Y, level) * dt;
     }
 
     moveDistance.x = -GetValue(ENEMY_SPEED_X, level) * dt;
 
-    _enemySprite.move(moveDistance.x, moveDistance.y);
+    _sprite.move(moveDistance.x, moveDistance.y);
 }
 
 void Enemy::ClockTrigger(levels_t level)
 {
-    static size_t millis;
-    int min = 0, max = 0;
-
     if (!_clockStarted)
     {
-        _startTime = std::chrono::system_clock::now();
+        _fireClock.restart();
         _clockStarted = true;
 
-        min = GetValue(BULLET_SPWAWN_MIN, level);
-        max = GetValue(BULLET_SPAWN_MAX, level);
+        const int min = static_cast<int>(GetValue(BULLET_SPAWN_MIN, level));
+        const int max = static_cast<int>(GetValue(BULLET_SPAWN_MAX, level));
 
-        std::random_device rd;
-        std::mt19937 gen(rd());
-        std::uniform_int_distribution<> distribution(min, max);
-        millis = distribution(gen);
+        _fireIntervalMs = static_cast<size_t>(rng::Int(min, max));
     }
 
-    _endTime = std::chrono::system_clock::now();
+    if (_fireClock.getElapsedTime().asMilliseconds() < static_cast<sf::Int32>(_fireIntervalMs))
+        return;
 
-    size_t diff = std::chrono::duration_cast<std::chrono::milliseconds>(_endTime - _startTime).count();
+    _clockStarted = false;
+    _fire = true;
 
-    if (diff >= millis)
-    {
+    // From the later levels some shots are homing missiles instead of bullets.
+    _fireMissile = rng::Chance(GetValue(ENEMY_MISSILE_CHANCE, level));
+
+    // The missile plays its own, lower-pitched launch sound, so only the cannon is voiced
+    // here -- otherwise a missile launch triggered two overlapping sounds.
+    if (!_fireMissile)
         _soundFire.play();
-        _fire = true;
-        _clockStarted = false;
-    }
 }
 
-bool Enemy::Fire(void)
+bool Enemy::Fire(void) const
 {
     return _fire;
+}
+
+bool Enemy::WantsMissile(void) const
+{
+    return _fireMissile;
 }
 
 void Enemy::HasFired(void)
 {
     _fire = false;
+    _fireMissile = false;
 }
 
 sf::Sprite& Enemy::GetSprite(void)
 {
-    return _enemySprite;
+    return _sprite;
 }
 
-sf::Vector2f Enemy::GetPosition(void)
+sf::Vector2f Enemy::GetPosition(void) const
 {
-    sf::Vector2f adjustPosition;
+    sf::Vector2f position = _sprite.getPosition();
 
-    adjustPosition = _enemySprite.getPosition();
-    adjustPosition.x -= 100;
-    adjustPosition.y += 10;
-    return adjustPosition;
+    position.x -= 100;
+    position.y += 10;
+
+    return position;
 }
 
 void Enemy::ReduceLife(void)
@@ -137,7 +145,17 @@ void Enemy::ReduceLife(void)
     _lives -= 1;
 }
 
-int Enemy::GetLivesCount(void)
+int Enemy::GetLivesCount(void) const
 {
     return _lives;
+}
+
+void Enemy::Invalidate(void)
+{
+    _dead = true;
+}
+
+bool Enemy::IsDead(void) const
+{
+    return _dead;
 }

@@ -1,4 +1,8 @@
 #include "menu.h"
+
+#include <algorithm>
+
+#include "assets.h"
 #include "controller.h"
 
 Menu::Menu(sf::RenderWindow* window, sf::Vector2f viewSize) : _window(window), _viewSize(viewSize)
@@ -14,25 +18,29 @@ Menu::~Menu()
 
 void Menu::LoadSprites(void)
 {
-    _bgTexture.loadFromFile("../Assets/Graphics/Background_1.png");
-    _bgSprite.setTexture(_bgTexture);
-    _bgTexture.setSmooth(true);
-    _bgSprite.scale(1, 0.75);
+    const sf::Texture* background = assets::Texture("Graphics/Background_1.png");
+    _bgSprite.setTexture(*background);
 
-    _menuTexture.loadFromFile("../Assets/Graphics/Menu.png");
-    _menuSprite.setTexture(_menuTexture);
-    _menuTexture.setSmooth(true);
-    _menuSprite.scale(1, 1);
+    // Scale to cover, uniformly, rather than squashing the artwork vertically.
+    const sf::Vector2u backgroundSize = background->getSize();
+    if (backgroundSize.x > 0 && backgroundSize.y > 0)
+    {
+        const float scale = std::max(_viewSize.x / backgroundSize.x,
+                                     _viewSize.y / backgroundSize.y);
+        _bgSprite.setScale(scale, scale);
+    }
+
+    const sf::Texture* menu = assets::Texture("Graphics/Menu.png");
+    _menuSprite.setTexture(*menu);
     _menuSprite.setPosition(sf::Vector2f( _viewSize.x / 2, _viewSize.y / 2 ));
-    _menuSprite.setOrigin(_menuTexture.getSize().x / 2, _menuTexture.getSize().y / 2);
-
+    _menuSprite.setOrigin(menu->getSize().x / 2, menu->getSize().y / 2);
 }
 
 void Menu::LoadFonts()
 {
-    _gameFont.loadFromFile("../Assets/Fonts/Font.ttf");
+    const sf::Font* font = assets::Font("Fonts/Font.ttf");
 
-    _gameNameText.setFont(_gameFont);
+    _gameNameText.setFont(*font);
     _gameNameText.setString("Air Force");
     _gameNameText.setCharacterSize(125);
     _gameNameText.setFillColor(sf::Color::White);
@@ -41,7 +49,7 @@ void Menu::LoadFonts()
     _gameNameText.setOrigin(headingbounds.width / 2, headingbounds.height / 2);
 
 
-    _highScoreText.setFont(_gameFont);
+    _highScoreText.setFont(*font);
     _highScoreString = "Highscore: 0";
     _highScoreText.setString(_highScoreString);
     _highScoreText.setCharacterSize(75);
@@ -50,7 +58,7 @@ void Menu::LoadFonts()
     sf::FloatRect scoreBound = _highScoreText.getLocalBounds();
     _highScoreText.setOrigin(scoreBound.width / 2, scoreBound.height / 2);
 
-    _gameOverText.setFont(_gameFont);
+    _gameOverText.setFont(*font);
     _gameOverText.setString("Game over!");
     _gameOverText.setCharacterSize(120);
     _gameOverText.setFillColor(sf::Color::Red);
@@ -58,23 +66,33 @@ void Menu::LoadFonts()
     sf::FloatRect textBound = _gameOverText.getLocalBounds();
     _gameOverText.setOrigin(textBound.width / 2, textBound.height / 2);
 
-    _instructionText.setFont(_gameFont);
-    _instructionString = "Use ARROW keys to move the aircraft.\nDestroy the enemy aircrafts, "
-                         "use SPACE to fire the bullets.\nUse the three lives to beat your previous highscore!"
-                         "\n*Collect GOLD to increase lives and \n*SILVER to increase movement speed";
+    _instructionText.setFont(*font);
+    _instructionString = "ARROW keys or WASD to fly.\n"
+                         "Hold SPACE to fire the cannon.\n"
+                         "X launches a homing MISSILE - splash damage, limited ammo.\n"
+                         "\n"
+                         "Collect GOLD for a life and 2 missiles,\n"
+                         "SILVER for more speed and 1 missile.\n"
+                         "\n"
+                         "10 levels. Bosses guard levels 4, 7 and 10.\n"
+                         "ESC or P to pause.";
     _instructionText.setString(_instructionString);
-    _instructionText.setCharacterSize(30);
+    _instructionText.setCharacterSize(28);
     _instructionText.setFillColor(sf::Color::White);
-    _instructionText.setPosition(sf::Vector2f(_viewSize.x * 0.4, _viewSize.y * 0.4));
-    sf::FloatRect instBound = _highScoreText.getLocalBounds();
-    _instructionText.setOrigin(instBound.width / 2, instBound.height / 2);
+
+    // Centred using its own bounds, set after the string. This used to be measured from
+    // _highScoreText, so the instructions were offset by an unrelated string's width.
+    sf::FloatRect instBound = _instructionText.getLocalBounds();
+    _instructionText.setOrigin(instBound.left + instBound.width / 2,
+                               instBound.top + instBound.height / 2);
+    _instructionText.setPosition(sf::Vector2f(_viewSize.x * 0.5, _viewSize.y * 0.5));
 
 
     _menuText.resize(BUTTONS_SIZE);
 
     for (int i = 0; i < BUTTONS_SIZE; i++)
     {
-        _menuText[i].setFont(_gameFont);
+        _menuText[i].setFont(*font);
         _menuText[i].setString(_menuString[i]);
         _menuText[i].setCharacterSize(50);
         _menuText[i].setFillColor(sf::Color::White);

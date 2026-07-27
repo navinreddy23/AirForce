@@ -1,5 +1,8 @@
 #include "coin.h"
+
 #include <random>
+
+#include "assets.h"
 
 #define COIN_SIZE           0.5
 #define COIN_SPRITE_COUNT   30
@@ -18,84 +21,62 @@ Coin::~Coin()
 
 void Coin::LoadSprites(void)
 {
-    _coinTexture.resize(COIN_SPRITE_COUNT);
-    _coinSprite.resize(COIN_SPRITE_COUNT);
-
     std::random_device rd;
     std::mt19937 gen(rd());
-    std::uniform_int_distribution<> distribution1(_viewSize.x * 0.2, _viewSize.x * 0.6);
-    std::uniform_int_distribution<> distribution2(_viewSize.y * 0.1, _viewSize.y * 0.9);
-    std::uniform_int_distribution<> distribution3(SILVER_COIN, GOLD_COIN);
+    std::uniform_int_distribution<> horizontal(_viewSize.x * 0.2, _viewSize.x * 0.6);
+    std::uniform_int_distribution<> vertical(_viewSize.y * 0.1, _viewSize.y * 0.9);
+    std::uniform_int_distribution<> kind(SILVER_COIN, GOLD_COIN);
 
-    int coin = distribution3(gen);
+    _coinType = (kind(gen) == GOLD_COIN) ? GOLD_COIN : SILVER_COIN;
 
-    std::string assetString;
+    const std::string prefix = (_coinType == GOLD_COIN) ? "Gold" : "Silver";
+    assets::LoadFrames(_frames, "Graphics/Coins", prefix, COIN_SPRITE_COUNT);
 
-    for (int i = 0; i < COIN_SPRITE_COUNT; i++)
-    {
-        if (coin == SILVER_COIN)
-        {
-            assetString = "../Assets/Graphics/Coins/Silver_" + std::to_string(i+1) + ".png";
-            _coinType = SILVER_COIN;
-        }
-        else if (coin == GOLD_COIN)
-        {
-            assetString = "../Assets/Graphics/Coins/Gold_" + std::to_string(i+1) + ".png";
-            _coinType = GOLD_COIN;
-        }
+    _sprite.setTexture(*_frames[0]);
+    _sprite.scale(COIN_SIZE, COIN_SIZE);
+    _sprite.setPosition(sf::Vector2f(horizontal(gen), vertical(gen)));
 
-        _coinTexture[i].loadFromFile(assetString);
-        _coinSprite[i].setTexture(_coinTexture[i]);
-        _coinTexture[i].setSmooth(true);
-        _coinSprite[i].scale(COIN_SIZE, COIN_SIZE);
-    }
-
-    sf::Vector2f position;
-
-    position.x = distribution1(gen);
-    position.y = distribution2(gen);
-
-    SetPosition(position);
-}
-
-void Coin::SetPosition(sf::Vector2f position)
-{
-    for (int i = 0; i < COIN_SPRITE_COUNT; i++)
-    {
-         _coinSprite[i].setPosition(position);
-    }
+    // Start each coin on a random frame so a cluster of them does not spin in lockstep.
+    std::uniform_int_distribution<> phase(0, COIN_SPRITE_COUNT - 1);
+    _frameIndex = phase(gen);
+    _sprite.setTexture(*_frames[_frameIndex]);
 }
 
 void Coin::Draw(sf::RenderWindow* window)
 {
-    window->draw(Animate());
+    Animate();
+    window->draw(_sprite);
 }
 
-sf::Sprite& Coin::Animate(void)
+void Coin::Animate(void)
 {
-    static int coinIndex = 0, animateCount;
-
-    if (++animateCount > ANIMATE_SPEED)
+    if (++_animateTick > ANIMATE_SPEED)
     {
-        animateCount = 0;
-        coinIndex++;
-    }
+        _animateTick = 0;
 
-    if (coinIndex > (COIN_SPRITE_COUNT - 1))
-    {
-        coinIndex = 0;
-    }
+        if (++_frameIndex > (COIN_SPRITE_COUNT - 1))
+            _frameIndex = 0;
 
-    _currentSprite = _coinSprite[coinIndex];
-    return _currentSprite;
+        _sprite.setTexture(*_frames[_frameIndex]);
+    }
 }
 
 sf::Sprite& Coin::GetSprite(void)
 {
-    return _currentSprite;
+    return _sprite;
 }
 
-coin_type_t Coin::GetCoinType(void)
+coin_type_t Coin::GetCoinType(void) const
 {
     return _coinType;
+}
+
+void Coin::Invalidate(void)
+{
+    _dead = true;
+}
+
+bool Coin::IsDead(void) const
+{
+    return _dead;
 }

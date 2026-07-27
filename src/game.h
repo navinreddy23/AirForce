@@ -2,20 +2,23 @@
 #define GAME_H
 
 #include <SFML/Graphics.hpp>
-#include <vector>
 #include <memory>
+#include <vector>
 
-#include "player.h"
+#include "boss.h"
 #include "bullet.h"
+#include "coin.h"
 #include "enemy.h"
 #include "explosion.h"
-#include "coin.h"
+#include "hud.h"
 #include "level_manager.h"
+#include "missile.h"
+#include "player.h"
 
 typedef struct
 {
     bool showInitMenu = true;
-    int highScore;
+    int highScore = 0;
     bool pause = false;
     bool newGame = false;
     bool gameOver = false;
@@ -32,51 +35,94 @@ public:
 
 private:
     void Init(sf::RenderWindow* window);
-    void LoadFonts(void);
     void ResetGame(Player& Player);
+
+    // One fixed logic step.
+    void Update(Player& Player, const input_t& input, sf::Time step);
     void Render(Player& Player, sf::RenderWindow* window);
 
-    void HandleBullets(Player& Player, sf::Time TimerPerFrame);
-    void HandleEnemy(sf::Time TimePerFrame, Player& Player);
+    void HandleBullets(Player& Player, sf::Time step);
+    void HandleMissiles(Player& Player, sf::Time step);
+    void HandleEnemy(sf::Time step, Player& Player);
+    void HandleBoss(sf::Time step, Player& Player);
     void HandleCoins(Player& Player);
-    void HandleExplosion(void);
+
     void HandleEnemyBulletCollision(void);
     void HandlePlayerEnemyCollision(Player& Player);
     void HandlePlayerBulletCollison(Player& Player);
     void HandlePlayerCoinCollision(Player& Player);
+    void HandleMissileCollisions(Player& Player);
 
-     void AddExplosion(sf::FloatRect position);
+    // Single pass that drops everything marked dead. Replaces seven erase(begin() + i)
+    // loops that never decremented i, so each removal skipped the following element --
+    // silently missing collisions and leaking spent bullets.
+    void SweepDeadEntities(void);
+
+    void AddExplosion(sf::FloatRect bounds, float scale = 1.0f);
     void SpawnEnemy(void);
     void SpawnCoins(void);
+    void SpawnBoss(void);
 
-    bool CheckCollision(sf::Sprite sprite1, sf::Sprite sprite2);
-    void CheckEnemyLives();
+    bool CheckCollision(const sf::Sprite& first, const sf::Sprite& second) const;
+
+    // Nearest enemy (or the boss) to a point, for missile homing.
+    bool FindMissileTarget(sf::Vector2f from, sf::Vector2f& target) const;
+
+    void CheckEnemyLives(void);
     bool IsGameOver(Player& Player);
-
-    void SetScoreAndLives(Player& Player);
 
     void UpdateHighScore(void);
     void UpdateLevel(void);
+    void UpdateBackground(void);
+
+    void TriggerScreenShake(float magnitude, int ticks);
+
+    int LoadHighScore(void) const;
+    void SaveHighScore(void) const;
+
+    void ClearEntities(void);
 
     int _score = 0;
     int _highScore = 0;
-    interface_t* _gameState;
+    interface_t* _gameState = nullptr;
 
-    sf::Texture _skyTexture;
     sf::Sprite _skySprite;
+    int _backgroundId = 0;
+
     sf::Vector2f _viewSize;
     sf::VideoMode _vm;
 
-    sf::Font _gameFont;
-    sf::Text _scoreText;
-    std::string _scoreString;
+    // Needs the view size, so it is built in Init rather than at construction.
+    std::unique_ptr<Hud> _hud;
 
     std::vector <std::unique_ptr<Bullet>> _bulletList;
     std::vector <std::unique_ptr<Enemy>> _enemyList;
     std::vector <std::unique_ptr<Explosion>> _explosionList;
     std::vector <std::unique_ptr<Coin>> _coinList;
+    std::vector <std::unique_ptr<Missile>> _missileList;
+
+    // At most one boss at a time.
+    std::unique_ptr<Boss> _boss;
 
     levels_t _currentLevel = LEVEL_1;
+
+    // MAX_LEVELS is used as "none yet", so the level 1 banner fires on the first update.
+    levels_t _bannerLevel = MAX_LEVELS;
+    levels_t _bossSpawnedForLevel = MAX_LEVELS;
+
+    // Spawn timing. These were function-level statics, so a new game inherited the
+    // previous game's part-elapsed timers.
+    sf::Clock _enemySpawnClock;
+    sf::Clock _coinSpawnClock;
+    sf::Int32 _enemySpawnIntervalMs = 0;
+    sf::Int32 _coinSpawnIntervalMs = 0;
+    bool _enemyClockStarted = false;
+    bool _coinClockStarted = false;
+
+    bool _deathSequenceStarted = false;
+
+    int _shakeTicks = 0;
+    float _shakeMagnitude = 0;
 };
 
 #endif // GAME_H

@@ -1,13 +1,33 @@
-﻿#include "game.h"
+#include "game.h"
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+
+#include "assets.h"
 #include "menu.h"
-#include <random>
+#include "rng.h"
 
 #define RESOLUTION_X 1280
 #define RESOLUTION_Y 720
 
-#define SCALE_BACKGROUND 1
-
 #define FPS 60.0f
+
+// Score awarded for a hit, and the bonus for finishing an enemy off.
+#define SCORE_PER_HIT   1
+#define SCORE_PER_KILL  5
+
+// Longest catch-up the fixed-step loop will attempt in one frame. Without this, returning
+// from the menu (or dragging the window) queues seconds of elapsed time and the game
+// fast-forwards through it.
+#define MAX_CATCHUP_MS  250
+
+#define SHAKE_HIT_MAGNITUDE     7.0f
+#define SHAKE_HIT_TICKS         14
+#define SHAKE_BOSS_MAGNITUDE    16.0f
+#define SHAKE_BOSS_TICKS        40
+
+#define HIGHSCORE_FILE "highscore.txt"
 
 Game::Game()
 {
@@ -25,29 +45,38 @@ void Game::Init(sf::RenderWindow* window)
     window->create(_vm, "AirForce");
     window->setFramerateLimit(FPS);
 
+    _hud = std::make_unique<Hud>(_viewSize);
 
-    _skyTexture.loadFromFile("../Assets/Graphics/Background_1.png");
-
-    _skySprite.setTexture(_skyTexture);
-    _skyTexture.setSmooth(true);
-    _skySprite.scale(1, 0.75);
-
-    LoadFonts();
+    UpdateBackground();
 }
 
-void Game::LoadFonts()
+void Game::UpdateBackground(void)
 {
-    _gameFont.loadFromFile("../Assets/Fonts/Font.ttf");
+    const int wanted = static_cast<int>(GetValue(BACKGROUND_ID, _currentLevel));
 
-    _scoreText.setFont(_gameFont);
-    _scoreText.setString("Score");
-    _scoreText.setCharacterSize(45);
-    _scoreText.setFillColor(sf::Color::White);
+    if (wanted == _backgroundId)
+        return;
 
-    _scoreText.setPosition(sf::Vector2f(_viewSize.x * 0.05, _viewSize.y * 0.02));
+    _backgroundId = wanted;
 
-    sf::FloatRect localBounds = _scoreText.getLocalBounds();
-    _scoreText.setOrigin(localBounds.width / 2, localBounds.height / 2);
+    // Background_2.png ships with the repository but was never loaded. It now takes over
+    // from level 6, so reaching the second half of the game visibly changes the scenery.
+    const sf::Texture* texture =
+        assets::Texture("Graphics/Background_" + std::to_string(_backgroundId) + ".png");
+
+    _skySprite.setTexture(*texture, true);
+
+    // Scale to cover, uniformly. The two backgrounds have very different aspect ratios, so
+    // a hardcoded scale would letterbox one of them.
+    const sf::Vector2u size = texture->getSize();
+
+    if (size.x == 0 || size.y == 0)
+        return;
+
+    const float scale = std::max(_viewSize.x / size.x, _viewSize.y / size.y);
+
+    _skySprite.setScale(scale, scale);
+    _skySprite.setPosition(0, 0);
 }
 
 void Game::Run(void)
@@ -57,6 +86,9 @@ void Game::Run(void)
 
     interface_t gameState;
     _gameState = &gameState;
+
+    _highScore = LoadHighScore();
+    gameState.highScore = _highScore;
 
     //Game objects
     Menu Menu(&window, _viewSize);
@@ -68,112 +100,197 @@ void Game::Run(void)
     Menu.Run(&gameState);
     gameState.showInitMenu = false;
 
-    //Clock initialization
-    const sf::Time TimePerFrame =  sf::seconds(1.0f / FPS);
+    // Fixed logic step. Deliberately 60 Hz so step.asMilliseconds() is 16, exactly the
+    // value the movement constants were tuned against -- the timing is now driven by a
+    // real clock instead of assuming every frame took precisely one sixtieth of a second.
+    const sf::Time step = sf::seconds(1.0f / FPS);
+    sf::Clock clock;
+    sf::Time accumulator;
 
     while (window.isOpen())
     {
-        keys_t key = Controller.HandleInput(&window);
+        // Exactly one poll per frame. The old loop polled twice and called Player::Update
+        // twice, so half the key events were consumed by the poll that ignored them.
+        input_t input = Controller.PollGameInput(&window);
 
-        if (key == KEY_ESCAPE_PRESS)
+        if (input.pausePressed)
             gameState.pause = true;
 
         if (gameState.newGame)
         {
             ResetGame(Player);
-            //Reset complete
             gameState.newGame = false;
         }
 
-        if (!gameState.pause)
-            Player.Update(key, TimePerFrame);
+        accumulator += clock.restart();
 
-        // Update Game
-        Player.Update(Controller.HandleInput(&window), TimePerFrame);
-        HandleBullets(Player, TimePerFrame);
-        HandleEnemy(TimePerFrame, Player);
-        HandleExplosion();
-        HandleCoins(Player);
-        UpdateLevel();
+        if (accumulator > sf::milliseconds(MAX_CATCHUP_MS))
+            accumulator = sf::milliseconds(MAX_CATCHUP_MS);
 
-        //Render
-        if (!gameState.pause) Render(Player, &window);
+        input_t stepInput = input;
 
-        UpdateHighScore();
-
-        SetScoreAndLives(Player);
-
-        if (IsGameOver(Player) || gameState.pause)
+        while (accumulator >= step)
         {
-            if (IsGameOver(Player))
-            {
-                Player.PlayGameOverSound();
-                Player.DisplayDead();
-                gameState.newGame = true;
-            }
-            Menu.Run(&gameState);
-            Player.ResetState();
+            if (!gameState.pause)
+                Update(Player, stepInput, step);
 
+            // One press must not launch a missile once per catch-up step.
+            stepInput.launchMissile = false;
+
+            accumulator -= step;
+        }
+
+        Render(Player, &window);
+
+        // Losing the last life plays out on screen -- the wreck is shown while the loop
+        // keeps rendering -- and only then does the menu appear. DisplayDead() used to
+        // block in a spin loop here with the window frozen.
+        if (Player.GetLivesCount() < 1 && !gameState.pause)
+        {
+            if (!_deathSequenceStarted)
+            {
+                _deathSequenceStarted = true;
+                Player.PlayGameOverSound();
+                Player.StartDeathSequence();
+            }
+
+            if (Player.IsDeathSequenceComplete())
+            {
+                _deathSequenceStarted = false;
+                SaveHighScore();
+
+                IsGameOver(Player);
+                gameState.newGame = true;
+
+                Menu.Run(&gameState);
+
+                // Time spent in the menu is not game time.
+                clock.restart();
+                accumulator = sf::Time::Zero;
+            }
+        }
+        else if (gameState.pause)
+        {
+            Menu.Run(&gameState);
+
+            // Note: Player::ResetState() is deliberately not called here. The old code
+            // called it after every pause, which reset _moveDistance and quietly threw
+            // away every speed upgrade the player had collected. Held-state input means
+            // there is no stale movement flag left to clear.
+            clock.restart();
+            accumulator = sf::Time::Zero;
         }
     }
+
+    SaveHighScore();
+
+    // Release cached textures while the window -- and so the GL context -- is still alive.
+    ClearEntities();
+    assets::Clear();
+}
+
+void Game::Update(Player& Player, const input_t& input, sf::Time step)
+{
+    Player.Update(input, step);
+
+    HandleBullets(Player, step);
+    HandleMissiles(Player, step);
+    HandleEnemy(step, Player);
+    HandleBoss(step, Player);
+    HandleCoins(Player);
+
+    SweepDeadEntities();
+
+    UpdateLevel();
+    UpdateHighScore();
+
+    if (_shakeTicks > 0)
+        _shakeTicks--;
+
+    _hud->Update();
+    _hud->SetStats(Player.GetLivesCount(), _score, _highScore,
+                   static_cast<int>(_currentLevel) + 1, Player.GetMissileAmmo());
 }
 
 void Game::Render(Player& Player, sf::RenderWindow* window)
 {
     window->clear(sf::Color::White);
+
+    // The world is drawn through an offset view when shaking; the HUD is drawn through the
+    // default view afterwards so the readouts stay still.
+    sf::View worldView = window->getDefaultView();
+
+    if (_shakeTicks > 0)
+    {
+        worldView.move(rng::Float(-_shakeMagnitude, _shakeMagnitude),
+                       rng::Float(-_shakeMagnitude, _shakeMagnitude));
+    }
+
+    window->setView(worldView);
+
     window->draw(_skySprite);
-    Player.Draw(window);
-
-    window->draw(_scoreText);
-
-    for (auto &bulletIterator : _bulletList)
-    {
-        bulletIterator->Draw(window);
-    }
-
-    for (auto &enemyIterator : _enemyList)
-    {
-        enemyIterator->Draw(window);
-    }
-
-    for (auto &explosionIterator : _explosionList)
-    {
-        explosionIterator->Draw(window);
-    }
 
     for (auto &coinIterator : _coinList)
-    {
         coinIterator->Draw(window);
-    }
+
+    Player.Draw(window);
+
+    for (auto &bulletIterator : _bulletList)
+        bulletIterator->Draw(window);
+
+    for (auto &missileIterator : _missileList)
+        missileIterator->Draw(window);
+
+    for (auto &enemyIterator : _enemyList)
+        enemyIterator->Draw(window);
+
+    if (_boss)
+        _boss->Draw(window);
+
+    // Drawn last so blasts sit on top of whatever produced them.
+    for (auto &explosionIterator : _explosionList)
+        explosionIterator->Draw(window);
+
+    window->setView(window->getDefaultView());
+    _hud->Draw(window);
 
     window->display();
 }
 
+void Game::ClearEntities(void)
+{
+    _bulletList.clear();
+    _missileList.clear();
+    _explosionList.clear();
+    _enemyList.clear();
+    _coinList.clear();
+    _boss.reset();
+}
+
 void Game::ResetGame(Player& Player)
 {
-    while (_bulletList.size())
-    {
-        _bulletList.erase(_bulletList.begin());
-    }
-
-    while (_explosionList.size())
-    {
-        _explosionList.erase(_explosionList.begin());
-    }
-
-    while (_enemyList.size())
-    {
-        _enemyList.erase(_enemyList.begin());
-    }
-
-    while (_coinList.size())
-    {
-        _coinList.erase(_coinList.begin());
-    }
+    ClearEntities();
 
     Player.ResetLives();
+    Player.ResetState();
+
     _gameState->gameOver = false;
     _score = 0;
+    _currentLevel = LEVEL_1;
+
+    // Re-show the level banner and let the level 4 boss appear again on a fresh run.
+    _bannerLevel = MAX_LEVELS;
+    _bossSpawnedForLevel = MAX_LEVELS;
+
+    // Spawn timers restart with the game. They were function-level statics, so a new game
+    // began with whatever fraction of an interval was left over from the previous one.
+    _enemyClockStarted = false;
+    _coinClockStarted = false;
+
+    _shakeTicks = 0;
+    _deathSequenceStarted = false;
+
+    UpdateBackground();
 }
 
 void Game::UpdateHighScore(void)
@@ -185,7 +302,7 @@ void Game::UpdateHighScore(void)
     }
 }
 
-bool Game::IsGameOver(Player &Player)
+bool Game::IsGameOver(Player& Player)
 {
     if (Player.GetLivesCount() < 1)
     {
@@ -196,19 +313,48 @@ bool Game::IsGameOver(Player &Player)
     return false;
 }
 
-void Game::UpdateLevel()
+void Game::UpdateLevel(void)
 {
     _currentLevel = LevelManager::GetLevel(_score);
-}
 
-void Game::HandleBullets(Player& Player, sf::Time TimePerFrame)
-{
-    for (auto &bulletIterator : _bulletList)
+    if (_bannerLevel != _currentLevel)
     {
-        bulletIterator->Update(TimePerFrame, _currentLevel);
+        _bannerLevel = _currentLevel;
+        _hud->ShowLevelBanner(static_cast<int>(_currentLevel) + 1);
+        UpdateBackground();
     }
 
-    if(Player.IsTriggerPressed())
+    SpawnBoss();
+}
+
+void Game::SpawnBoss(void)
+{
+    if (_boss || _bossSpawnedForLevel == _currentLevel)
+        return;
+
+    if (GetValue(BOSS_HP, _currentLevel) <= 0.0f)
+        return;
+
+    _bossSpawnedForLevel = _currentLevel;
+    _boss = std::make_unique<Boss>(_viewSize, _currentLevel);
+}
+
+void Game::TriggerScreenShake(float magnitude, int ticks)
+{
+    // Keep the strongest shake currently in flight rather than replacing it with a weaker one.
+    if (ticks > _shakeTicks)
+        _shakeTicks = ticks;
+
+    if (magnitude > _shakeMagnitude || _shakeTicks == 0)
+        _shakeMagnitude = magnitude;
+}
+
+void Game::HandleBullets(Player& Player, sf::Time step)
+{
+    for (auto &bulletIterator : _bulletList)
+        bulletIterator->Update(step, _currentLevel);
+
+    if (Player.IsTriggerPressed())
     {
         std::unique_ptr<Bullet> BulletPtr = std::make_unique<Bullet>();
         BulletPtr->SetPosition(Player.GetPosition());
@@ -217,39 +363,193 @@ void Game::HandleBullets(Player& Player, sf::Time TimePerFrame)
         Player.BulletFired();
     }
 
-    for (auto &enemyIterator : _enemyList)
+    if (Player.IsMissileRequested())
     {
-        if (enemyIterator->Fire())
-        {
-            std::unique_ptr<Bullet> BulletPtr = std::make_unique<Bullet>();
-            BulletPtr->SetPosition(enemyIterator->GetPosition());
-            BulletPtr->SetOwner(ENEMYS_BULLET);
-            _bulletList.emplace_back(std::move(BulletPtr));
-            enemyIterator->HasFired();
-        }
+        std::unique_ptr<Missile> MissilePtr =
+            std::make_unique<Missile>(Player.GetPosition(), PLAYERS_MISSILE, _viewSize);
+        _missileList.emplace_back(std::move(MissilePtr));
+        Player.MissileFired();
     }
 
-    for(size_t i = 0; i < _bulletList.size(); i++)
+    for (auto &bulletIterator : _bulletList)
     {
-        if (_bulletList[i]->GetPosition().x >= _viewSize.x || _bulletList[i]->GetPosition().x < 0)
-        {
-            _bulletList.erase(_bulletList.begin() + i);
-        }
+        if (bulletIterator->GetPosition().x >= _viewSize.x || bulletIterator->GetPosition().x < 0)
+            bulletIterator->Invalidate();
     }
 
     HandlePlayerBulletCollison(Player);
 }
 
+void Game::HandleMissiles(Player& Player, sf::Time step)
+{
+    // Enemy missiles chase the middle of the aircraft, not its muzzle.
+    const sf::FloatRect playerBounds = Player.GetSprite().getGlobalBounds();
+    const sf::Vector2f playerCentre(playerBounds.left + playerBounds.width / 2.0f,
+                                    playerBounds.top + playerBounds.height / 2.0f);
+
+    for (auto &missileIterator : _missileList)
+    {
+        if (missileIterator->GetOwner() == PLAYERS_MISSILE)
+        {
+            sf::Vector2f target;
+            const bool hasTarget = FindMissileTarget(missileIterator->GetPosition(), target);
+            missileIterator->Update(step, target, hasTarget);
+        }
+        else
+        {
+            missileIterator->Update(step, playerCentre, Player.GetLivesCount() > 0);
+        }
+    }
+
+    HandleMissileCollisions(Player);
+}
+
+bool Game::FindMissileTarget(sf::Vector2f from, sf::Vector2f& target) const
+{
+    bool found = false;
+    float bestDistanceSquared = 0;
+
+    auto consider = [&](sf::Vector2f candidate)
+    {
+        const float dx = candidate.x - from.x;
+        const float dy = candidate.y - from.y;
+        const float distanceSquared = dx * dx + dy * dy;
+
+        if (!found || distanceSquared < bestDistanceSquared)
+        {
+            found = true;
+            bestDistanceSquared = distanceSquared;
+            target = candidate;
+        }
+    };
+
+    for (const auto &enemyIterator : _enemyList)
+    {
+        if (enemyIterator->IsDead())
+            continue;
+
+        const sf::FloatRect bounds = enemyIterator->GetSprite().getGlobalBounds();
+        consider(sf::Vector2f(bounds.left + bounds.width / 2.0f,
+                              bounds.top + bounds.height / 2.0f));
+    }
+
+    if (_boss)
+    {
+        const sf::FloatRect bounds = _boss->GetSprite().getGlobalBounds();
+        consider(sf::Vector2f(bounds.left + bounds.width / 2.0f,
+                              bounds.top + bounds.height / 2.0f));
+    }
+
+    return found;
+}
+
+void Game::HandleMissileCollisions(Player& Player)
+{
+    for (auto &missileIterator : _missileList)
+    {
+        if (missileIterator->IsDead())
+            continue;
+
+        if (missileIterator->GetOwner() == ENEMYS_MISSILE)
+        {
+            if (CheckCollision(missileIterator->GetSprite(), Player.GetSprite()))
+            {
+                if (!Player.IsInvulnerable())
+                {
+                    Player.ReduceLife();
+                    TriggerScreenShake(SHAKE_HIT_MAGNITUDE, SHAKE_HIT_TICKS);
+                }
+
+                AddExplosion(missileIterator->GetSprite().getGlobalBounds());
+                missileIterator->Detonate();
+            }
+
+            continue;
+        }
+
+        // Player missile: detonate on the first thing it touches, then splash.
+        bool detonated = false;
+
+        for (auto &enemyIterator : _enemyList)
+        {
+            if (enemyIterator->IsDead())
+                continue;
+
+            if (CheckCollision(missileIterator->GetSprite(), enemyIterator->GetSprite()))
+            {
+                detonated = true;
+                break;
+            }
+        }
+
+        if (!detonated && _boss &&
+            CheckCollision(missileIterator->GetSprite(), _boss->GetSprite()))
+        {
+            detonated = true;
+        }
+
+        if (!detonated)
+            continue;
+
+        const sf::Vector2f centre = missileIterator->GetPosition();
+        const float radius = missileIterator->GetSplashRadius();
+
+        AddExplosion(missileIterator->GetSprite().getGlobalBounds(), 1.8f);
+        missileIterator->Detonate();
+
+        // Splash damage: everything inside the radius takes a hit, so a missile fired into
+        // a cluster is worth more than a bullet.
+        for (auto &enemyIterator : _enemyList)
+        {
+            if (enemyIterator->IsDead())
+                continue;
+
+            const sf::FloatRect bounds = enemyIterator->GetSprite().getGlobalBounds();
+            const float dx = (bounds.left + bounds.width / 2.0f) - centre.x;
+            const float dy = (bounds.top + bounds.height / 2.0f) - centre.y;
+
+            if (std::sqrt(dx * dx + dy * dy) > radius)
+                continue;
+
+            // A missile is worth two hits against anything it reaches.
+            enemyIterator->ReduceLife();
+            enemyIterator->ReduceLife();
+            _score += SCORE_PER_HIT;
+        }
+
+        if (_boss)
+        {
+            const sf::FloatRect bounds = _boss->GetSprite().getGlobalBounds();
+            const float dx = (bounds.left + bounds.width / 2.0f) - centre.x;
+            const float dy = (bounds.top + bounds.height / 2.0f) - centre.y;
+
+            if (std::sqrt(dx * dx + dy * dy) <= radius)
+            {
+                _boss->ReduceLife();
+                _boss->ReduceLife();
+                _score += SCORE_PER_HIT;
+            }
+        }
+    }
+}
+
 void Game::HandlePlayerBulletCollison(Player& Player)
 {
-    for (size_t i = 0; i < _bulletList.size(); i++)
+    for (auto &bulletIterator : _bulletList)
     {
-        if(CheckCollision(_bulletList[i]->GetSprite(), Player.GetSprite()) && _bulletList[i]->GetOwner() == ENEMYS_BULLET)
+        if (bulletIterator->IsDead() || bulletIterator->GetOwner() != ENEMYS_BULLET)
+            continue;
+
+        if (!CheckCollision(bulletIterator->GetSprite(), Player.GetSprite()))
+            continue;
+
+        if (!Player.IsInvulnerable())
         {
-            //Reduce player's life
             Player.ReduceLife();
-            _bulletList.erase(_bulletList.begin() + i);
+            TriggerScreenShake(SHAKE_HIT_MAGNITUDE, SHAKE_HIT_TICKS);
         }
+
+        bulletIterator->Invalidate();
     }
 }
 
@@ -261,72 +561,76 @@ void Game::HandleCoins(Player& Player)
 
 void Game::SpawnCoins(void)
 {
-    static size_t millis, diff;
-
-    static bool clockStarted = false;
-    bool spawn = false;
-    static std::chrono::time_point<std::chrono::system_clock> startTime, endTime;
-
-    if (!clockStarted)
+    if (!_coinClockStarted)
     {
-        startTime = std::chrono::system_clock::now();
-        clockStarted = true;
-
-        std::random_device rd;
-        std::mt19937 gen(rd());
-        std::uniform_int_distribution<> distribution(5000, 10000);
-        millis = distribution(gen);
+        _coinSpawnClock.restart();
+        _coinClockStarted = true;
+        _coinSpawnIntervalMs = rng::Int(5000, 10000);
     }
 
-    endTime = std::chrono::system_clock::now();
+    if (_coinSpawnClock.getElapsedTime().asMilliseconds() < _coinSpawnIntervalMs)
+        return;
 
-    diff = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+    _coinClockStarted = false;
 
-
-    if (diff >= millis)
-    {
-        clockStarted = false;
-        spawn = true;
-    }
-
-    if (spawn && (_coinList.size() < GetValue(MEDAL_COUNT, _currentLevel)))
-    {
-        spawn = false;
-        std::unique_ptr<Coin> CoinPtr = std::make_unique<Coin>(_viewSize);
-        _coinList.push_back(std::move(CoinPtr));
-    }
+    if (_coinList.size() < static_cast<size_t>(GetValue(MEDAL_COUNT, _currentLevel)))
+        _coinList.push_back(std::make_unique<Coin>(_viewSize));
 }
 
 void Game::HandlePlayerCoinCollision(Player& Player)
 {
-    for (uint8_t i = 0; i < _coinList.size(); i++)
+    for (auto &coinIterator : _coinList)
     {
-        if (CheckCollision(_coinList[i]->GetSprite(), Player.GetSprite()))
+        if (coinIterator->IsDead())
+            continue;
+
+        if (!CheckCollision(coinIterator->GetSprite(), Player.GetSprite()))
+            continue;
+
+        Player.PlayCoinSound();
+
+        // Coins now also stock the missile launcher, which is what makes missiles a
+        // resource worth going out of your way for.
+        if (coinIterator->GetCoinType() == SILVER_COIN)
         {
-            //Check coin type and increase the SCORE
-            Player.PlayCoinSound();
-
-            if (_coinList[i]->GetCoinType() == SILVER_COIN)
-            {
-                 _score += 2;
-                 Player.IncreaseSpeed();
-            }
-            else if (_coinList[i]->GetCoinType() == GOLD_COIN)
-            {
-                _score += 3;
-                Player.IncreaseLife();
-            }
-
-            _coinList.erase(_coinList.begin() + i);
+            _score += 2;
+            Player.IncreaseSpeed();
+            Player.AddMissiles(1);
         }
+        else
+        {
+            _score += 3;
+            Player.IncreaseLife();
+            Player.AddMissiles(2);
+        }
+
+        coinIterator->Invalidate();
     }
 }
 
-void Game::HandleEnemy(sf::Time TimePerFrame, Player& Player)
+void Game::HandleEnemy(sf::Time step, Player& Player)
 {
     for (auto &enemyIterator : _enemyList)
     {
-        enemyIterator->Update(TimePerFrame, Player.GetPosition(), _currentLevel);
+        enemyIterator->Update(step, Player.GetPosition(), _currentLevel);
+
+        if (!enemyIterator->Fire())
+            continue;
+
+        if (enemyIterator->WantsMissile())
+        {
+            _missileList.push_back(std::make_unique<Missile>(
+                enemyIterator->GetPosition(), ENEMYS_MISSILE, _viewSize));
+        }
+        else
+        {
+            std::unique_ptr<Bullet> BulletPtr = std::make_unique<Bullet>();
+            BulletPtr->SetPosition(enemyIterator->GetPosition());
+            BulletPtr->SetOwner(ENEMYS_BULLET);
+            _bulletList.emplace_back(std::move(BulletPtr));
+        }
+
+        enemyIterator->HasFired();
     }
 
     SpawnEnemy();
@@ -334,135 +638,225 @@ void Game::HandleEnemy(sf::Time TimePerFrame, Player& Player)
     HandlePlayerEnemyCollision(Player);
     HandleEnemyBulletCollision();
 
-    for (size_t i = 0; i < _enemyList.size(); i++)
+    // An enemy that reaches the left edge got past the player.
+    for (auto &enemyIterator : _enemyList)
     {
-        if (_enemyList[i]->GetPosition().x < 0)
-        {
-            _enemyList.erase(_enemyList.begin() + i);
-            Player.ReduceLife();
-        }
-    }
+        if (enemyIterator->IsDead() || enemyIterator->GetPosition().x >= 0)
+            continue;
 
+        enemyIterator->Invalidate();
+
+        if (!Player.IsInvulnerable())
+            Player.ReduceLife();
+    }
 
     CheckEnemyLives();
 }
 
 void Game::SpawnEnemy(void)
 {
-    static size_t millis, diff;
-    int min = 0, max = 0;
+    // The boss fight is a set piece: regular spawns pause until it is destroyed.
+    if (_boss)
+        return;
 
-    static bool clockStarted = false;
-    bool spawn = false;
-    static std::chrono::time_point<std::chrono::system_clock> startTime, endTime;
-
-    if (!clockStarted)
+    if (!_enemyClockStarted)
     {
-        startTime = std::chrono::system_clock::now();
-        clockStarted = true;
+        _enemySpawnClock.restart();
+        _enemyClockStarted = true;
 
-        min = GetValue(ENEMY_SPAWN_MIN, _currentLevel);
-        max = GetValue(ENEMY_SPAWN_MAX, _currentLevel);
-
-        std::random_device rd;
-        std::mt19937 gen(rd());
-        std::uniform_int_distribution<> distribution(min, max);
-        millis = distribution(gen);
+        _enemySpawnIntervalMs = rng::Int(
+            static_cast<int>(GetValue(ENEMY_SPAWN_MIN, _currentLevel)),
+            static_cast<int>(GetValue(ENEMY_SPAWN_MAX, _currentLevel)));
     }
 
-    endTime = std::chrono::system_clock::now();
+    if (_enemySpawnClock.getElapsedTime().asMilliseconds() < _enemySpawnIntervalMs)
+        return;
 
-    diff = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
+    _enemyClockStarted = false;
 
-    if (diff >= millis)
+    if (_enemyList.size() < static_cast<size_t>(GetValue(ENEMY_COUNT, _currentLevel)))
+        _enemyList.emplace_back(std::make_unique<Enemy>(_viewSize, _currentLevel));
+}
+
+void Game::HandleBoss(sf::Time step, Player& Player)
+{
+    if (!_boss)
+        return;
+
+    _boss->Update(step, Player.GetPosition(), _currentLevel);
+
+    if (_boss->Fire())
     {
-        clockStarted = false;
-        spawn = true;
+        std::unique_ptr<Bullet> BulletPtr = std::make_unique<Bullet>();
+        BulletPtr->SetPosition(_boss->GetPosition());
+        BulletPtr->SetOwner(ENEMYS_BULLET);
+        _bulletList.emplace_back(std::move(BulletPtr));
     }
 
-    if (spawn && (_enemyList.size() < GetValue(ENEMY_COUNT, _currentLevel)))
+    if (_boss->WantsMissile())
     {
-        spawn = false;
-        std::unique_ptr<Enemy> EnemytPtr = std::make_unique<Enemy>(_viewSize);
-        _enemyList.emplace_back(std::move(EnemytPtr));
+        _missileList.push_back(std::make_unique<Missile>(
+            _boss->GetPosition(), ENEMYS_MISSILE, _viewSize));
     }
+
+    if (_boss->Fire() || _boss->WantsMissile())
+        _boss->HasFired();
+
+    // Player bullets damage the boss.
+    for (auto &bulletIterator : _bulletList)
+    {
+        if (bulletIterator->IsDead() || bulletIterator->GetOwner() != PLAYERS_BULLET)
+            continue;
+
+        if (!CheckCollision(bulletIterator->GetSprite(), _boss->GetSprite()))
+            continue;
+
+        _score += SCORE_PER_HIT;
+        _boss->ReduceLife();
+        bulletIterator->Invalidate();
+    }
+
+    // Ramming the boss costs a life but does not destroy it.
+    if (CheckCollision(_boss->GetSprite(), Player.GetSprite()) && !Player.IsInvulnerable())
+    {
+        Player.ReduceLife();
+        TriggerScreenShake(SHAKE_HIT_MAGNITUDE, SHAKE_HIT_TICKS);
+    }
+
+    if (!_boss->IsDefeated())
+        return;
+
+    // Going down in style: several overlapping blasts across the hull.
+    const sf::FloatRect bounds = _boss->GetSprite().getGlobalBounds();
+
+    for (int i = 0; i < 5; i++)
+    {
+        sf::FloatRect fragment = bounds;
+        fragment.left = bounds.left + rng::Float(0, bounds.width);
+        fragment.top = bounds.top + rng::Float(0, bounds.height);
+        fragment.width = 0;
+        fragment.height = 0;
+        AddExplosion(fragment, 2.2f);
+    }
+
+    _score += _boss->GetScoreBonus();
+    TriggerScreenShake(SHAKE_BOSS_MAGNITUDE, SHAKE_BOSS_TICKS);
+
+    _boss.reset();
 }
 
 void Game::HandleEnemyBulletCollision(void)
 {
-    for (size_t i = 0; i < _bulletList.size(); i++)
+    for (auto &bulletIterator : _bulletList)
     {
-        for (size_t j = 0; j < _enemyList.size(); j++)
+        if (bulletIterator->IsDead() || bulletIterator->GetOwner() != PLAYERS_BULLET)
+            continue;
+
+        for (auto &enemyIterator : _enemyList)
         {
-            if ( CheckCollision(_bulletList[i]->GetSprite(), _enemyList[j]->GetSprite()) && (_bulletList[i]->GetOwner() == PLAYERS_BULLET) )
-            {
-                _score++;
-                //_bulletList.erase(_bulletList.begin() + i);
-                _bulletList[i]->Invalidate();
-                _enemyList[j]->ReduceLife();
-            }
+            if (enemyIterator->IsDead())
+                continue;
+
+            if (!CheckCollision(bulletIterator->GetSprite(), enemyIterator->GetSprite()))
+                continue;
+
+            _score += SCORE_PER_HIT;
+            enemyIterator->ReduceLife();
+            bulletIterator->Invalidate();
+
+            // One bullet, one target.
+            break;
         }
     }
 }
 
 void Game::CheckEnemyLives(void)
 {
-    for (size_t i = 0; i < _enemyList.size(); i++)
+    for (auto &enemyIterator : _enemyList)
     {
-        if (_enemyList[i]->GetLivesCount() <= 0)
-        {
-            AddExplosion(_enemyList[i]->GetSprite().getGlobalBounds());
-            _enemyList.erase(_enemyList.begin() + i);
-        }
+        if (enemyIterator->IsDead() || enemyIterator->GetLivesCount() > 0)
+            continue;
+
+        AddExplosion(enemyIterator->GetSprite().getGlobalBounds());
+        _score += SCORE_PER_KILL;
+        enemyIterator->Invalidate();
     }
 }
 
 void Game::HandlePlayerEnemyCollision(Player& Player)
 {
-    for (size_t i = 0; i < _enemyList.size(); i++)
+    for (auto &enemyIterator : _enemyList)
     {
-        if (CheckCollision(_enemyList[i]->GetSprite(), Player.GetSprite()))
+        if (enemyIterator->IsDead())
+            continue;
+
+        if (!CheckCollision(enemyIterator->GetSprite(), Player.GetSprite()))
+            continue;
+
+        if (!Player.IsInvulnerable())
         {
-            //Reduce player's life
             Player.ReduceLife();
-            AddExplosion(_enemyList[i]->GetSprite().getGlobalBounds());
-            _enemyList.erase(_enemyList.begin() + i);
+            TriggerScreenShake(SHAKE_HIT_MAGNITUDE, SHAKE_HIT_TICKS);
         }
+
+        AddExplosion(enemyIterator->GetSprite().getGlobalBounds());
+        enemyIterator->Invalidate();
     }
 }
 
-void Game::AddExplosion(sf::FloatRect rect)
+void Game::AddExplosion(sf::FloatRect rect, float scale)
 {
-    sf::Vector2f position;
+    // Centre of the rectangle. This used to pass the top-left corner into a sprite whose
+    // origin was also top-left, so blasts appeared down and to the right of the wreck.
+    const sf::Vector2f position(rect.left + rect.width / 2.0f,
+                                rect.top + rect.height / 2.0f);
 
-    position.x = (rect.left);
-    position.y = (rect.top);
-
-    std::unique_ptr<Explosion> ExplosiontPtr = std::make_unique<Explosion>(position);
-    _explosionList.push_back(std::move(ExplosiontPtr));
+    _explosionList.push_back(std::make_unique<Explosion>(position, scale));
 }
 
-void Game::HandleExplosion(void)
+void Game::SweepDeadEntities(void)
 {
-    for (size_t i = 0; i < _explosionList.size(); i++)
+    auto dropDead = [](auto& list)
     {
-        if (_explosionList[i]->IsExplodeComplete())
-        {
-            _explosionList.erase(_explosionList.begin() + i);
-        }
-    }
+        list.erase(std::remove_if(list.begin(), list.end(),
+                                  [](const auto& entity) { return entity->IsDead(); }),
+                   list.end());
+    };
+
+    dropDead(_bulletList);
+    dropDead(_missileList);
+    dropDead(_enemyList);
+    dropDead(_coinList);
+
+    _explosionList.erase(
+        std::remove_if(_explosionList.begin(), _explosionList.end(),
+                       [](const std::unique_ptr<Explosion>& explosion)
+                       { return explosion->IsExplodeComplete(); }),
+        _explosionList.end());
 }
 
-bool Game::CheckCollision(sf::Sprite sprite1, sf::Sprite sprite2)
+bool Game::CheckCollision(const sf::Sprite& first, const sf::Sprite& second) const
 {
-    sf::FloatRect shape1 = sprite1.getGlobalBounds();
-    sf::FloatRect shape2 = sprite2.getGlobalBounds();
-
-    return shape1.intersects(shape2);
+    // Taken by reference; these used to be by-value sf::Sprite copies, made twice for
+    // every pair tested every frame.
+    return first.getGlobalBounds().intersects(second.getGlobalBounds());
 }
 
-void Game::SetScoreAndLives(Player& Player)
+int Game::LoadHighScore(void) const
 {
-    _scoreText.setString("Lives: " + std::to_string(Player.GetLivesCount()) + "  Score: " + std::to_string(_score));
+    std::ifstream input(assets::DataPath(HIGHSCORE_FILE));
+    int stored = 0;
+
+    if (input >> stored && stored >= 0)
+        return stored;
+
+    return 0;
 }
 
+void Game::SaveHighScore(void) const
+{
+    std::ofstream output(assets::DataPath(HIGHSCORE_FILE), std::ios::trunc);
+
+    if (output)
+        output << _highScore << std::endl;
+}

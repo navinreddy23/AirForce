@@ -1,9 +1,27 @@
 #include "player.h"
-#include <chrono>
 
-#define SCALE_HERO 0.36
-#define FLY_SPRITE_COUNT 2
-#define SHOOT_SPRITE_COUNT 5
+#include "assets.h"
+
+#define SCALE_HERO          0.36f
+#define FLY_SPRITE_COUNT    2
+#define SHOOT_SPRITE_COUNT  5
+
+// Animation pacing, in logic ticks (60 per second).
+#define ANIMATE_SPEED       6
+#define SHOOT_ANIMATION_LEN 12
+
+// ~7 shots per second while the fire key is held.
+#define FIRE_COOLDOWN_TICKS 9
+
+// One second of grace after being hit.
+#define INVULNERABLE_TICKS  60
+
+// Milliseconds the wreck is shown before the game-over menu appears.
+#define DEATH_SEQUENCE_MS   2000
+
+// Muzzle offset from the aircraft's origin, which sits at its left edge, vertically centred.
+#define MUZZLE_OFFSET_X     100
+#define MUZZLE_OFFSET_Y     10
 
 Player::Player(sf::Vector2f viewSize) : _viewSize(viewSize)
 {
@@ -18,203 +36,129 @@ Player::~Player()
 
 void Player::LoadSounds(void)
 {
-    _bufferFire.loadFromFile("../Assets/Sounds/Cannon.wav");
-    _soundFire.setBuffer(_bufferFire);
-
-    _bufferClink.loadFromFile("../Assets/Sounds/Coin.wav");
-    _soundClink.setBuffer(_bufferClink);
-
-    _bufferGameOver.loadFromFile("../Assets/Sounds/Gameover.wav");
-    _soundGameOver.setBuffer(_bufferGameOver);
+    _soundFire.setBuffer(*assets::SoundBuffer("Sounds/Cannon.wav"));
+    _soundClink.setBuffer(*assets::SoundBuffer("Sounds/Coin.wav"));
+    _soundGameOver.setBuffer(*assets::SoundBuffer("Sounds/Gameover.wav"));
 }
 
 void Player::LoadSprites(void)
 {
-    _flySprite.resize(FLY_SPRITE_COUNT);
-    _flyTexture.resize(FLY_SPRITE_COUNT);
+    assets::LoadFrames(_flyFrames, "Graphics/Plane", "Fly", FLY_SPRITE_COUNT);
+    assets::LoadFrames(_shootFrames, "Graphics/Plane", "Shoot", SHOOT_SPRITE_COUNT);
+    _deadFrame = assets::Texture("Graphics/Plane/Dead.png");
 
-    _shootSprite.resize(SHOOT_SPRITE_COUNT);
-    _shootTexture.resize(SHOOT_SPRITE_COUNT);
+    _sprite.setTexture(*_flyFrames[0]);
+    _sprite.scale(SCALE_HERO, SCALE_HERO);
 
-    for (int i = 0; i < FLY_SPRITE_COUNT; i++)
-    {
-        std::string assetString = "../Assets/Graphics/Plane/Fly_" + std::to_string(i+1) + ".png";
-        _flyTexture[i].loadFromFile(assetString);
-        _flySprite[i].setTexture(_flyTexture[i]);
-        _flyTexture[i].setSmooth(true);
-        _flySprite[i].scale(SCALE_HERO, SCALE_HERO);
-        _flySprite[i].setPosition(sf::Vector2f(0, _viewSize.y / 2 ));
-        _flySprite[i].setOrigin(0, _flyTexture[i].getSize().y / 2);
-    }
-
-    for (int i = 0; i < SHOOT_SPRITE_COUNT; i++)
-    {
-        std::string assetString = "../Assets/Graphics/Plane/Shoot_" + std::to_string(i+1) + ".png";
-        _shootTexture[i].loadFromFile(assetString);
-        _shootSprite[i].setTexture(_shootTexture[i]);
-        _shootTexture[i].setSmooth(true);
-        _shootSprite[i].scale(SCALE_HERO, SCALE_HERO);
-        _shootSprite[i].setPosition(sf::Vector2f(0 , _viewSize.y / 2 ));
-        _shootSprite[i].setOrigin(0, _shootTexture[i].getSize().y / 2);
-    }
-
-    std::string assetString = "../Assets/Graphics/Plane/Dead.png";
-    _playerDeadTexture.loadFromFile(assetString);
-    _playerDeadSprite.setTexture(_playerDeadTexture);
-    _playerDeadTexture.setSmooth(true);
-    _playerDeadSprite.scale(SCALE_HERO, SCALE_HERO);
-    _playerDeadSprite.setPosition(sf::Vector2f(0 , _viewSize.y / 2 ));
-    _playerDeadSprite.setOrigin(0, _playerDeadTexture.getSize().y / 2);
+    // Origin at the left edge, vertically centred -- matches the original placement and
+    // the bounds arithmetic below.
+    _sprite.setOrigin(0, _flyFrames[0]->getSize().y / 2.0f);
+    _sprite.setPosition(sf::Vector2f(0, _viewSize.y / 2));
 }
 
 void Player::Draw(sf::RenderWindow* window)
 {
-    window->draw(Animate());
+    Animate();
+    window->draw(_sprite);
 }
 
-sf::Sprite & Player::Animate(void)
+void Player::Animate(void)
 {
-    static int flyCount = 0, shootCount = 0, animateCount;
-
-    if (++flyCount > (FLY_SPRITE_COUNT - 1))
+    if (_lives <= 0)
     {
-        flyCount = 0;
+        // Was "_lives == 0", so a player who lost two lives in one frame and went negative
+        // kept flying the intact aircraft through the death sequence.
+        _sprite.setTexture(*_deadFrame);
+        _sprite.setColor(sf::Color::White);
+        return;
     }
 
-    if (++shootCount > (SHOOT_SPRITE_COUNT - 1))
+    if (++_animateTick > ANIMATE_SPEED)
     {
-        shootCount = 0;
-    }
+        _animateTick = 0;
 
-    if (++animateCount > 50)
-    {
-        animateCount = 0;
-        _shootingAnimation = false;
-    }
+        if (++_flyFrameIndex > (FLY_SPRITE_COUNT - 1))
+            _flyFrameIndex = 0;
 
-    if(_lives == 0)
-    {
-        _currentSprite = _playerDeadSprite;
-        return _currentSprite;
+        if (++_shootFrameIndex > (SHOOT_SPRITE_COUNT - 1))
+            _shootFrameIndex = 0;
     }
 
     if (_shootingAnimation)
-    {
-        _currentSprite = _shootSprite[shootCount];
-        return _currentSprite;
-    }
+        _sprite.setTexture(*_shootFrames[_shootFrameIndex]);
+    else
+        _sprite.setTexture(*_flyFrames[_flyFrameIndex]);
 
-    if (_fireSound)
+    // Blink while invulnerable, so the grace period is legible to the player.
+    if (_invulnerableTicks > 0 && (_invulnerableTicks / 4) % 2 == 0)
+        _sprite.setColor(sf::Color(255, 255, 255, 110));
+    else
+        _sprite.setColor(sf::Color::White);
+}
+
+void Player::Update(const input_t& input, sf::Time frameRate)
+{
+    if (_invulnerableTicks > 0)
+        _invulnerableTicks--;
+
+    if (_shootAnimationTicks > 0 && --_shootAnimationTicks == 0)
+        _shootingAnimation = false;
+
+    if (_fireCooldown > 0)
+        _fireCooldown--;
+
+    // Held trigger, gated by the cooldown. Previously a bullet spawned only on the
+    // discrete key-press event, so continuous fire was impossible.
+    if (input.firing && _fireCooldown == 0 && _lives > 0)
     {
-        _fireSound = false;
+        _spawnBullet = true;
+        _fireCooldown = FIRE_COOLDOWN_TICKS;
+        _shootingAnimation = true;
+        _shootAnimationTicks = SHOOT_ANIMATION_LEN;
         _soundFire.play();
     }
 
-    _currentSprite = _flySprite[flyCount];
-    return _currentSprite;
+    if (input.launchMissile && _missileAmmo > 0 && _lives > 0)
+        _spawnMissile = true;
+
+    UpdateMovement(input, frameRate);
 }
 
-void Player::Update(keys_t input, sf::Time frameRate)
+void Player::UpdateMovement(const input_t& input, sf::Time frameRate)
 {
-    switch (input)
-    {
-    case KEY_RIGHT_PRESS:
-        _playerMovingRight = true;
-        break;
-    case KEY_LEFT_PRESS:
-        _playerMovingLeft = true;
-        break;
-    case KEY_UP_PRESS:
-         _playerMovingUp = true;
-        break;
-    case KEY_DOWN_PRESS:
-        _playerMovingDown = true;
-        break;
-    case KEY_RIGHT_RELEASE:
-        _playerMovingRight = false;
-        break;
-    case KEY_LEFT_RELEASE:
-        _playerMovingLeft = false;
-        break;
-    case KEY_UP_RELEASE:
-         _playerMovingUp = false;
-        break;
-    case KEY_DOWN_RELEASE:
-        _playerMovingDown = false;
-        break;
-    case KEY_SPACE:
-        _shootingAnimation = true;
-        _fireSound = true;
-        _spawnBullet = true;
-        break;
-    default:
-        break;
-    }
+    sf::Vector2f moveDistance(0, 0);
+    const float dt = frameRate.asMilliseconds();
 
-    UpdateMovement(frameRate);
+    if (input.right)
+        moveDistance.x += _moveDistance * dt;
+
+    if (input.left)
+        moveDistance.x -= _moveDistance * dt;
+
+    if (input.up)
+        moveDistance.y -= _moveDistance * dt;
+
+    if (input.down)
+        moveDistance.y += _moveDistance * dt;
+
+    CheckAndSetBounds(moveDistance);
+    _sprite.move(moveDistance.x, moveDistance.y);
 }
 
-void Player::UpdateMovement(sf::Time frameRate)
+void Player::CheckAndSetBounds(sf::Vector2f& moveDistance)
 {
-    sf::Vector2f moveDistance(0,0);
-    float dt = frameRate.asMilliseconds();
+    const sf::Vector2f position = _sprite.getPosition();
+    const sf::FloatRect bounds = _sprite.getGlobalBounds();
 
-    if (_playerMovingRight)
-    {
-        moveDistance.x = _moveDistance * dt;
-    }
-
-    if (_playerMovingLeft)
-    {
-        moveDistance.x = -_moveDistance * dt;
-    }
-
-    if (_playerMovingUp)
-    {
-        moveDistance.y = -_moveDistance * dt;
-    }
-
-    if (_playerMovingDown)
-    {
-        moveDistance.y = _moveDistance * dt;
-    }
-
-
-    for (int i = 0; i < FLY_SPRITE_COUNT; i++)
-    {
-        CheckAndSetBounds(_flySprite[i], moveDistance);
-        _flySprite[i].move(moveDistance.x, moveDistance.y);
-    }
-
-    for (int i = 0; i < SHOOT_SPRITE_COUNT; i++)
-    {
-        CheckAndSetBounds(_shootSprite[i], moveDistance);
-        _shootSprite[i].move(moveDistance.x, moveDistance.y);
-    }
-
-    _playerDeadSprite.move(moveDistance.x, moveDistance.y);
-
-}
-
-void Player::CheckAndSetBounds(sf::Sprite& currentSprite, sf::Vector2f& moveDistance)
-{
-    if (moveDistance.x + currentSprite.getPosition().x >= _viewSize.x - currentSprite.getGlobalBounds().width)
-    {
+    if (moveDistance.x + position.x >= _viewSize.x - bounds.width)
         moveDistance.x = 0;
-    }
-    else if (currentSprite.getPosition().x + moveDistance.x <= 0)
-    {
+    else if (position.x + moveDistance.x <= 0)
         moveDistance.x = 0;
-    }
 
-    if (moveDistance.y + currentSprite.getPosition().y <= currentSprite.getGlobalBounds().height / 2)
-    {
+    if (moveDistance.y + position.y <= bounds.height / 2)
         moveDistance.y = 0;
-    }
-    else if (moveDistance.y + currentSprite.getPosition().y >= _viewSize.y - currentSprite.getGlobalBounds().height / 2)
-    {
+    else if (moveDistance.y + position.y >= _viewSize.y - bounds.height / 2)
         moveDistance.y = 0;
-    }
 }
 
 void Player::BulletFired(void)
@@ -222,24 +166,47 @@ void Player::BulletFired(void)
     _spawnBullet = false;
 }
 
-bool Player::IsTriggerPressed(void)
+bool Player::IsTriggerPressed(void) const
 {
     return _spawnBullet;
 }
 
-sf::Vector2f Player::GetPosition(void)
+bool Player::IsMissileRequested(void) const
 {
-    sf::Vector2f adjustPosition;
-    adjustPosition = _flySprite[0].getPosition();
+    return _spawnMissile;
+}
 
-    adjustPosition.x += 100;
-    adjustPosition.y += 10;
-    return adjustPosition;
+void Player::MissileFired(void)
+{
+    _spawnMissile = false;
+
+    if (_missileAmmo > 0)
+        _missileAmmo--;
+}
+
+int Player::GetMissileAmmo(void) const
+{
+    return _missileAmmo;
+}
+
+void Player::AddMissiles(int count)
+{
+    _missileAmmo += count;
+}
+
+sf::Vector2f Player::GetPosition(void) const
+{
+    sf::Vector2f position = _sprite.getPosition();
+
+    position.x += MUZZLE_OFFSET_X;
+    position.y += MUZZLE_OFFSET_Y;
+
+    return position;
 }
 
 sf::Sprite& Player::GetSprite(void)
 {
-    return _currentSprite;
+    return _sprite;
 }
 
 void Player::PlayCoinSound(void)
@@ -259,43 +226,62 @@ void Player::ResetLives(void)
 
 void Player::ResetState(void)
 {
-    _playerMovingUp = false;
-    _playerMovingDown = false;
-    _playerMovingLeft = false;
-    _playerMovingRight = false;
     _moveDistance = DEFAULT_PLAYER_SPEED;
+    _missileAmmo = 0;
+    _fireCooldown = 0;
+    _invulnerableTicks = 0;
+    _shootingAnimation = false;
+    _shootAnimationTicks = 0;
+    _spawnBullet = false;
+    _spawnMissile = false;
+    _dying = false;
+
+    _sprite.setColor(sf::Color::White);
+    _sprite.setPosition(sf::Vector2f(0, _viewSize.y / 2));
 }
 
 void Player::ReduceLife(void)
 {
+    if (_invulnerableTicks > 0)
+        return;
+
     _lives -= 1;
+    _invulnerableTicks = INVULNERABLE_TICKS;
 }
 
-void Player::IncreaseLife()
+void Player::IncreaseLife(void)
 {
     _lives += 1;
 }
 
-void Player::IncreaseSpeed()
+void Player::IncreaseSpeed(void)
 {
-    _moveDistance += 0.02;
+    _moveDistance += SPEED_INCREMENT;
+
+    if (_moveDistance > MAX_PLAYER_SPEED)
+        _moveDistance = MAX_PLAYER_SPEED;
 }
 
-int Player::GetLivesCount(void)
+int Player::GetLivesCount(void) const
 {
     return _lives;
 }
 
-void Player::DisplayDead(void)
+bool Player::IsInvulnerable(void) const
 {
-    std::chrono::time_point<std::chrono::system_clock> startTime, endTime;
-    size_t diff = 0;
+    return _invulnerableTicks > 0;
+}
 
-    startTime = std::chrono::system_clock::now();
+void Player::StartDeathSequence(void)
+{
+    if (_dying)
+        return;
 
-    while (diff <= 2000)
-    {
-        endTime = std::chrono::system_clock::now();
-        diff = std::chrono::duration_cast<std::chrono::milliseconds>(endTime - startTime).count();
-    }
+    _dying = true;
+    _deathClock.restart();
+}
+
+bool Player::IsDeathSequenceComplete(void) const
+{
+    return _dying && _deathClock.getElapsedTime().asMilliseconds() >= DEATH_SEQUENCE_MS;
 }

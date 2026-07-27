@@ -1,33 +1,35 @@
 #ifndef EXPLOSION_H
 #define EXPLOSION_H
 
-#include <SFML/Graphics.hpp>
 #include <SFML/Audio.hpp>
+#include <SFML/Graphics.hpp>
 #include <vector>
 
 class Explosion
 {
 public:
-    Explosion(sf::Vector2f position);
+    // scale multiplies the base sprite size, so missile splash hits and boss deaths can
+    // use a bigger blast than a plain kill.
+    Explosion(sf::Vector2f position, float scale = 1.0f);
     ~Explosion();
     void Draw(sf::RenderWindow* window);
-    bool IsExplodeComplete(void);
+    bool IsExplodeComplete(void) const;
 
 private:
-    void LoadSprites(void);
-    sf::Sprite& Animate(void);
-    void LoadSounds(void);
+    void Animate(void);
 
-    std::vector <sf::Texture> _explosionTexture;
-    std::vector <sf::Sprite> _explosionSprite;
-
-    sf::SoundBuffer _bufferFire;
+    // Borrowed from the shared texture cache.
+    std::vector<const sf::Texture*> _frames;
+    sf::Sprite _sprite;
     sf::Sound _soundFire;
 
-    sf::Vector2f _position;
+    // Per instance. These were function-level statics shared by every explosion, so
+    // simultaneous blasts overwrote each other's frame index and reset _explode early --
+    // killing several enemies at once visibly truncated the animations.
+    int _frameIndex = 0;
+    int _animateTick = 0;
 
     bool _explode = true;
-    bool _playSound = true;
 };
 
 #endif // EXPLOSION_H
