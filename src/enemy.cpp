@@ -140,9 +140,9 @@ sf::Vector2f Enemy::GetPosition(void) const
     return position;
 }
 
-void Enemy::ReduceLife(void)
+void Enemy::ReduceLife(int amount)
 {
-    _lives -= 1;
+    _lives -= amount;
 }
 
 int Enemy::GetLivesCount(void) const

@@ -24,7 +24,7 @@ public:
     void HasFired(void);
 
     sf::Vector2f GetPosition(void) const;
-    void ReduceLife(void);
+    void ReduceLife(int amount = 1);
     int GetLivesCount(void) const;
 
     void Invalidate(void);

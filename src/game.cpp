@@ -24,8 +24,16 @@
 
 #define SHAKE_HIT_MAGNITUDE     7.0f
 #define SHAKE_HIT_TICKS         14
+#define SHAKE_MISSILE_MAGNITUDE 9.0f
+#define SHAKE_MISSILE_TICKS     18
 #define SHAKE_BOSS_MAGNITUDE    16.0f
 #define SHAKE_BOSS_TICKS        40
+
+// Missile damage. The direct hit clears the highest regular enemy health in the level
+// table (7), so a missile that connects always destroys a normal aircraft; splash is a
+// serious wound rather than a kill. Ammunition is scarce, so a missile has to be decisive.
+#define MISSILE_DIRECT_DAMAGE   8
+#define MISSILE_SPLASH_DAMAGE   3
 
 #define HIGHSCORE_FILE "highscore.txt"
 
@@ -467,8 +475,9 @@ void Game::HandleMissileCollisions(Player& Player)
             continue;
         }
 
-        // Player missile: detonate on the first thing it touches, then splash.
-        bool detonated = false;
+        // Player missile: find what it struck first.
+        Enemy* struckEnemy = nullptr;
+        bool struckBoss = false;
 
         for (auto &enemyIterator : _enemyList)
         {
@@ -477,58 +486,89 @@ void Game::HandleMissileCollisions(Player& Player)
 
             if (CheckCollision(missileIterator->GetSprite(), enemyIterator->GetSprite()))
             {
-                detonated = true;
+                struckEnemy = enemyIterator.get();
                 break;
             }
         }
 
-        if (!detonated && _boss &&
+        if (!struckEnemy && _boss &&
             CheckCollision(missileIterator->GetSprite(), _boss->GetSprite()))
         {
-            detonated = true;
+            struckBoss = true;
         }
 
-        if (!detonated)
+        if (!struckEnemy && !struckBoss)
             continue;
 
-        const sf::Vector2f centre = missileIterator->GetPosition();
+        // The blast is centred on what was hit, not on the missile.
+        //
+        // This is the fix for missiles feeling useless. Detonation happens the instant the
+        // sprites' boxes overlap, which on a head-on approach is ~127px from the centre of a
+        // 182px-wide aircraft -- outside the old 90px radius. So the missile exploded at its
+        // nose, the radius check found nothing within range, and a direct hit dealt no
+        // damage whatsoever. Centring on the target means the thing you hit is always inside
+        // the blast, and neighbours are measured from the point of impact rather than from
+        // wherever the missile happened to stop.
+        const sf::FloatRect struckBounds = struckEnemy
+            ? struckEnemy->GetSprite().getGlobalBounds()
+            : _boss->GetSprite().getGlobalBounds();
+
+        const sf::Vector2f centre(struckBounds.left + struckBounds.width / 2.0f,
+                                  struckBounds.top + struckBounds.height / 2.0f);
         const float radius = missileIterator->GetSplashRadius();
 
-        AddExplosion(missileIterator->GetSprite().getGlobalBounds(), 1.8f);
+        AddExplosion(struckBounds, 2.0f);
         missileIterator->Detonate();
+        TriggerScreenShake(SHAKE_MISSILE_MAGNITUDE, SHAKE_MISSILE_TICKS);
 
-        // Splash damage: everything inside the radius takes a hit, so a missile fired into
-        // a cluster is worth more than a bullet.
-        for (auto &enemyIterator : _enemyList)
+        // Direct hit, applied unconditionally to whatever was struck. Enough to destroy any
+        // regular enemy outright at any level, which is what makes a scarce, ammo-limited
+        // weapon worth firing instead of just holding the cannon down.
+        if (struckEnemy)
         {
-            if (enemyIterator->IsDead())
-                continue;
-
-            const sf::FloatRect bounds = enemyIterator->GetSprite().getGlobalBounds();
-            const float dx = (bounds.left + bounds.width / 2.0f) - centre.x;
-            const float dy = (bounds.top + bounds.height / 2.0f) - centre.y;
-
-            if (std::sqrt(dx * dx + dy * dy) > radius)
-                continue;
-
-            // A missile is worth two hits against anything it reaches.
-            enemyIterator->ReduceLife();
-            enemyIterator->ReduceLife();
+            struckEnemy->ReduceLife(MISSILE_DIRECT_DAMAGE);
+            _score += SCORE_PER_HIT;
+        }
+        else
+        {
+            _boss->ReduceLife(MISSILE_DIRECT_DAMAGE);
             _score += SCORE_PER_HIT;
         }
 
-        if (_boss)
+        // Splash onto everything else caught in the blast, so firing into a cluster pays.
+        auto withinBlast = [&](const sf::FloatRect& bounds)
         {
-            const sf::FloatRect bounds = _boss->GetSprite().getGlobalBounds();
             const float dx = (bounds.left + bounds.width / 2.0f) - centre.x;
             const float dy = (bounds.top + bounds.height / 2.0f) - centre.y;
+            return std::sqrt(dx * dx + dy * dy) <= radius;
+        };
 
-            if (std::sqrt(dx * dx + dy * dy) <= radius)
-            {
-                _boss->ReduceLife();
-                _boss->ReduceLife();
-                _score += SCORE_PER_HIT;
-            }
+        for (auto &enemyIterator : _enemyList)
+        {
+            if (enemyIterator->IsDead() || enemyIterator.get() == struckEnemy)
+                continue;
+
+            if (!withinBlast(enemyIterator->GetSprite().getGlobalBounds()))
+                continue;
+
+            enemyIterator->ReduceLife(MISSILE_SPLASH_DAMAGE);
+            _score += SCORE_PER_HIT;
+        }
+
+        if (_boss && !struckBoss && withinBlast(_boss->GetSprite().getGlobalBounds()))
+        {
+            _boss->ReduceLife(MISSILE_SPLASH_DAMAGE);
+            _score += SCORE_PER_HIT;
+        }
+
+        // The blast also clears incoming fire, which gives a missile a defensive use.
+        for (auto &bulletIterator : _bulletList)
+        {
+            if (bulletIterator->IsDead() || bulletIterator->GetOwner() != ENEMYS_BULLET)
+                continue;
+
+            if (withinBlast(bulletIterator->GetSprite().getGlobalBounds()))
+                bulletIterator->Invalidate();
         }
     }
 }

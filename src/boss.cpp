@@ -210,9 +210,9 @@ void Boss::HasFired(void)
     _fireMissile = false;
 }
 
-void Boss::ReduceLife(void)
+void Boss::ReduceLife(int amount)
 {
-    _lives -= 1;
+    _lives -= amount;
 
     _hitFlashTicks = HIT_FLASH_TICKS;
     _sprite.setColor(sf::Color(255, 130, 130));

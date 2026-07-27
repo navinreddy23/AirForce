@@ -13,7 +13,9 @@
 #define TURN_RATE_PLAYER        0.30f   // ~4.8 degrees per frame
 #define TURN_RATE_ENEMY         0.13f   // ~2.1 degrees per frame
 
-#define SPLASH_RADIUS_PLAYER    90.0f
+// Sized against the artwork: an enemy is ~182px wide, so a 90px radius measured from the
+// missile's nose could not even reach the centre of the aircraft it had just struck.
+#define SPLASH_RADIUS_PLAYER    170.0f
 #define SPLASH_RADIUS_ENEMY     0.0f
 
 #define TRAIL_LENGTH            14

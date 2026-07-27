@@ -34,7 +34,7 @@ public:
     bool WantsMissile(void) const;
     void HasFired(void);
 
-    void ReduceLife(void);
+    void ReduceLife(int amount = 1);
     int GetLivesCount(void) const;
     bool IsDefeated(void) const;
 

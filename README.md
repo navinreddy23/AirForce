@@ -27,8 +27,11 @@ The aim of the game is to score as high as possible. Enjoy playing AirForce!
 - **Cannon.** Hold the fire key for continuous fire; there is a short cooldown between shots.
 - **Missiles.** Ammunition is limited and earned from coins, so a missile is a decision rather than a
   second trigger. A missile turns at a capped rate, so it homes onto the nearest enemy convincingly but
-  can still be out-manoeuvred. It detonates on contact and deals splash damage to everything nearby,
-  which makes firing into a cluster far more effective than into a single target.
+  can still be out-manoeuvred. A direct hit **destroys any regular enemy outright**, at any level.
+  The blast is centred on the aircraft it strikes and carries a generous radius, so nearby enemies take
+  heavy splash damage too and firing into a cluster is far better than picking off a single target.
+  The explosion also **destroys any incoming enemy fire** caught in it, which gives a missile a
+  defensive use when you are boxed in. Against a boss, a missile is the heaviest weapon you have.
 - **Coins.** Gold grants a life and two missiles. Silver grants extra speed (up to a ceiling) and one
   missile.
 - **Grace period.** Taking a hit grants about a second of invulnerability, shown by the aircraft
